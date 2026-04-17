@@ -1,0 +1,30 @@
+services:
+  bot:
+    build: .
+    image: trading-ml:latest
+    container_name: trading-ml
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - TZ=UTC
+    volumes:
+      - ./data_cache:/app/data_cache
+      - ./results:/app/results
+      - ./state:/app/state
+      - ./config:/app/config
+
+  cli:
+    build: .
+    image: trading-ml:latest
+    profiles: ["cli"]
+    stdin_open: true
+    tty: true
+    entrypoint: ["python", "main.py"]
+    environment:
+      - TZ=UTC
+    volumes:
+      - ./data_cache:/app/data_cache
+      - ./results:/app/results
+      - ./state:/app/state
+      - ./config:/app/config

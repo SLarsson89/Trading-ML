@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+.venv/
+*.egg-info/
+.pytest_cache/
+
+# Data cache (downloaded market data)
+data_cache/*.parquet
+data_cache/*.csv
+data_cache/*.db
+data_cache/index.json
+!data_cache/.gitkeep
+
+# Results & state
+results/*.json
+!results/.gitkeep
+state/*.json
+!state/.gitkeep
+
+# Secrets
+config/secrets.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+.DS_Store

@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.git/
+.gitignore
+*.md
+!README.md
+data_cache/*.parquet
+data_cache/index.json
+results/*.json
+state/*.json
+config/secrets.json
+.vscode/
+.idea/
+.DS_Store
