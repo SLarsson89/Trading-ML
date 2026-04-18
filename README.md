@@ -186,14 +186,47 @@ dynamiskt.
   - `./config → /app/config` (default_config.json + secrets.json)
 - `docker-compose.yml` är förkonfigurerad med allt ovan.
 
-## Säkerhet
+## Deployment-lägen
 
-- UI:t har **ingen autentisering** och är bara tänkt för lokal användning.
-- Öppna **inte** port 8000 mot Internet utan att lägga nginx/Caddy med basic
-  auth eller motsvarande framför.
-- `config/secrets.json` innehåller API-nycklar i klartext. Den är
-  git-ignored men skyddas inte på annat sätt — se till att filsystemet är
-  privat.
+Två lägen styrs med env-variabler (kopiera `.env.example` till `.env` och
+avkommentera de rader du behöver — Docker Compose läser `.env` automatiskt).
+
+### Lokalt (default, ingen konfig behövs)
+
+Porten binds till `127.0.0.1` → UI:t är bara åtkomligt från samma maskin.
+Ingen autentisering behövs eftersom ingen utifrån kan nå tjänsten.
+
+```bash
+docker compose up --build
+# http://localhost:8000
+```
+
+### VPS / extern åtkomst
+
+Sätt i `.env`:
+
+```
+BIND_HOST=0.0.0.0
+UI_AUTH_USER=admin
+UI_AUTH_PASS=<ett långt, slumpat lösenord>
+```
+
+Detta gör att:
+
+1. Porten binds till alla interface → nås från Internet.
+2. HTTP Basic Auth aktiveras automatiskt (middleware i `server.py`) — utan
+   giltiga credentials får man `401 Unauthorized` på alla endpoints.
+
+Generera ett starkt lösenord med t.ex. `openssl rand -base64 32`.
+
+**Rekommenderas:** lägg nginx/Caddy med TLS framför. Basic Auth över HTTP
+skickar lösenordet i klartext (base64-encodat ≠ krypterat).
+
+### Säkerhet
+
+- `config/secrets.json` innehåller API-nycklar i klartext. Den är git-ignored
+  men skyddas inte på annat sätt — se till att filsystemet är privat.
+- `.env` är git-ignored. Commita aldrig riktiga credentials.
 
 ## Prestanda
 

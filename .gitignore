@@ -25,6 +25,7 @@ state/*.json
 
 # Secrets
 config/secrets.json
+.env
 
 # IDE
 .vscode/

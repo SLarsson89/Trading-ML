@@ -16,8 +16,11 @@ Endpoints:
 """
 from __future__ import annotations
 
+import base64
+import hmac
 import json
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import Optional
@@ -27,6 +30,7 @@ from fastapi.responses import (
     FileResponse,
     HTMLResponse,
     JSONResponse,
+    Response,
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
@@ -56,6 +60,44 @@ _VALID_PROVIDERS = {"yfinance", "alpaca"}
 
 
 app = FastAPI(title="Trading-ML")
+
+
+# --- optional HTTP Basic Auth -------------------------------------------
+# Enabled when BOTH UI_AUTH_USER and UI_AUTH_PASS are set in the
+# environment. Intended for VPS deployments where the UI is exposed.
+# Constant-time comparison via hmac.compare_digest.
+_AUTH_USER = os.environ.get("UI_AUTH_USER", "")
+_AUTH_PASS = os.environ.get("UI_AUTH_PASS", "")
+
+
+def _basic_auth_ok(header: str | None) -> bool:
+    if not header or not header.lower().startswith("basic "):
+        return False
+    try:
+        raw = base64.b64decode(header[6:].strip()).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if ":" not in raw:
+        return False
+    user, _, pwd = raw.partition(":")
+    return (
+        hmac.compare_digest(user, _AUTH_USER)
+        and hmac.compare_digest(pwd, _AUTH_PASS)
+    )
+
+
+@app.middleware("http")
+async def _basic_auth_middleware(request: Request, call_next):
+    if not (_AUTH_USER and _AUTH_PASS):
+        return await call_next(request)
+    if _basic_auth_ok(request.headers.get("authorization")):
+        return await call_next(request)
+    return Response(
+        status_code=401,
+        headers={"WWW-Authenticate": 'Basic realm="Trading-ML"'},
+        content="auth required",
+    )
+
 
 static_dir = BASE_DIR / "webui" / "static"
 if static_dir.exists():

@@ -4,12 +4,15 @@ services:
     image: trading-ml:latest
     container_name: trading-ml
     restart: unless-stopped
-    # Bind to localhost only for safety (UI has no auth).
-    # Expose externally only behind nginx/Caddy with basic auth.
+    # Default = localhost-only. Override by setting BIND_HOST=0.0.0.0
+    # in .env to expose externally. When exposing externally, ALSO set
+    # UI_AUTH_USER/UI_AUTH_PASS so the UI is behind HTTP Basic Auth.
     ports:
-      - "127.0.0.1:8000:8000"
+      - "${BIND_HOST:-127.0.0.1}:${BIND_PORT:-8000}:8000"
     environment:
       - TZ=UTC
+      - UI_AUTH_USER=${UI_AUTH_USER:-}
+      - UI_AUTH_PASS=${UI_AUTH_PASS:-}
     volumes:
       - ./data_cache:/app/data_cache
       - ./results:/app/results
