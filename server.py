@@ -20,7 +20,7 @@ import json
 import logging
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import (
@@ -31,6 +31,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.indicators import list_indicators
 from src.optimizer.search import run_optimization
@@ -50,6 +51,9 @@ SECRETS_PATH = BASE_DIR / "config" / "secrets.json"
 RESULTS_DIR = BASE_DIR / "results"
 STATE_DIR = BASE_DIR / "state"
 
+_VALID_INTERVALS = {"1m", "5m", "15m", "30m", "1h", "1d"}
+_VALID_PROVIDERS = {"yfinance", "alpaca"}
+
 
 app = FastAPI(title="Trading-ML")
 
@@ -61,6 +65,72 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "webui" / "templates"))
 
 _workers: dict[str, threading.Thread] = {}
 _workers_lock = threading.Lock()
+
+
+class Period(BaseModel):
+    start: str = Field(..., min_length=8, max_length=32)
+    end: str = Field(..., min_length=8, max_length=32)
+
+
+class RunRequest(BaseModel):
+    """Validated subset of the run config. Unknown keys are passed through."""
+    model_config = ConfigDict(extra="allow")
+
+    symbols: list[str] = Field(..., min_length=1, max_length=50)
+    provider: str
+    interval: str
+    period: Period
+
+    @field_validator("symbols")
+    @classmethod
+    def _symbols_nonempty(cls, v: list[str]) -> list[str]:
+        cleaned = [s.strip() for s in v if s and s.strip()]
+        if not cleaned:
+            raise ValueError("symbols must contain at least one non-empty value")
+        return cleaned
+
+    @field_validator("provider")
+    @classmethod
+    def _valid_provider(cls, v: str) -> str:
+        if v not in _VALID_PROVIDERS:
+            raise ValueError(f"provider must be one of {sorted(_VALID_PROVIDERS)}")
+        return v
+
+    @field_validator("interval")
+    @classmethod
+    def _valid_interval(cls, v: str) -> str:
+        if v not in _VALID_INTERVALS:
+            raise ValueError(f"interval must be one of {sorted(_VALID_INTERVALS)}")
+        return v
+
+
+class ConfigPayload(BaseModel):
+    """Same validation as RunRequest; used for the saved-default endpoint."""
+    model_config = ConfigDict(extra="allow")
+
+    symbols: list[str] = Field(..., min_length=1)
+    provider: str
+    interval: str
+    period: Period
+
+    @field_validator("provider")
+    @classmethod
+    def _valid_provider(cls, v: str) -> str:
+        if v not in _VALID_PROVIDERS:
+            raise ValueError(f"provider must be one of {sorted(_VALID_PROVIDERS)}")
+        return v
+
+    @field_validator("interval")
+    @classmethod
+    def _valid_interval(cls, v: str) -> str:
+        if v not in _VALID_INTERVALS:
+            raise ValueError(f"interval must be one of {sorted(_VALID_INTERVALS)}")
+        return v
+
+
+class AlpacaSecrets(BaseModel):
+    api_key: str = Field(..., min_length=1, max_length=200)
+    api_secret: str = Field(..., min_length=1, max_length=400)
 
 
 def load_default_config() -> dict:
@@ -82,21 +152,21 @@ async def api_get_config() -> dict:
 
 
 @app.put("/api/config")
-async def api_put_config(payload: dict) -> dict:
-    save_default_config(payload)
+async def api_put_config(payload: ConfigPayload) -> dict:
+    save_default_config(payload.model_dump())
     return {"ok": True}
 
 
 @app.post("/api/secrets/alpaca")
-async def api_save_alpaca(payload: dict) -> dict:
+async def api_save_alpaca(payload: AlpacaSecrets) -> dict:
     existing: dict = {}
     if SECRETS_PATH.exists():
         try:
             existing = json.loads(SECRETS_PATH.read_text())
         except json.JSONDecodeError:
             existing = {}
-    existing["alpaca_api_key"] = payload.get("api_key", "")
-    existing["alpaca_api_secret"] = payload.get("api_secret", "")
+    existing["alpaca_api_key"] = payload.api_key
+    existing["alpaca_api_secret"] = payload.api_secret
     SECRETS_PATH.parent.mkdir(parents=True, exist_ok=True)
     SECRETS_PATH.write_text(json.dumps(existing, indent=2))
     return {"ok": True}
@@ -108,9 +178,10 @@ async def api_indicators() -> dict:
 
 
 @app.post("/api/runs")
-async def api_start_run(payload: dict) -> dict:
-    symbols = normalize_list(payload["symbols"])
-    run_id = make_run_id(symbols, payload["interval"], payload["period"], payload)
+async def api_start_run(payload: RunRequest) -> dict:
+    config = payload.model_dump()
+    symbols = normalize_list(config["symbols"])
+    run_id = make_run_id(symbols, config["interval"], config["period"], config)
 
     with _workers_lock:
         if run_id in _workers and _workers[run_id].is_alive():
@@ -118,7 +189,7 @@ async def api_start_run(payload: dict) -> dict:
 
         def _worker():
             try:
-                run_optimization(payload, run_id=run_id,
+                run_optimization(config, run_id=run_id,
                                  results_dir=RESULTS_DIR, state_dir=STATE_DIR)
             except Exception:  # noqa: BLE001
                 log.exception("run %s crashed", run_id)
@@ -155,6 +226,9 @@ async def api_list_runs() -> dict:
 
 @app.get("/api/runs/{run_id}")
 async def api_get_run(run_id: str) -> dict:
+    state_path = STATE_DIR / f"{run_id}.json"
+    if not state_path.exists():
+        raise HTTPException(404, "run not found")
     state = RunState(run_id, state_dir=STATE_DIR)
     data = state.data
     if data.get("results_path") and Path(data["results_path"]).exists():
@@ -164,16 +238,21 @@ async def api_get_run(run_id: str) -> dict:
 
 @app.get("/api/runs/{run_id}/download")
 async def api_download_run(run_id: str):
+    state_path = STATE_DIR / f"{run_id}.json"
+    if not state_path.exists():
+        raise HTTPException(404, "run not found")
     state = RunState(run_id, state_dir=STATE_DIR)
     rp = state.data.get("results_path")
     if rp and Path(rp).exists():
         return FileResponse(rp, filename=Path(rp).name, media_type="application/json")
-    # fall back: dump current state
     return JSONResponse(state.data)
 
 
 @app.post("/api/runs/{run_id}/stop")
 async def api_stop_run(run_id: str) -> dict:
+    state_path = STATE_DIR / f"{run_id}.json"
+    if not state_path.exists():
+        raise HTTPException(404, "run not found")
     state = RunState(run_id, state_dir=STATE_DIR)
     state.request_stop()
     BUS.publish(run_id, {"type": "status", "status": "stop_requested"})
@@ -182,11 +261,13 @@ async def api_stop_run(run_id: str) -> dict:
 
 @app.post("/api/runs/{run_id}/resume")
 async def api_resume_run(run_id: str) -> dict:
+    state_path = STATE_DIR / f"{run_id}.json"
+    if not state_path.exists():
+        raise HTTPException(404, "run not found")
     state = RunState(run_id, state_dir=STATE_DIR)
     config = state.data.get("config")
     if not config:
-        raise HTTPException(404, "run not found")
-    # clear stop flag so the worker continues
+        raise HTTPException(404, "run has no saved config")
     state.set(stop_requested=False)
 
     with _workers_lock:
@@ -209,12 +290,46 @@ async def api_resume_run(run_id: str) -> dict:
     return {"run_id": run_id, "status": "resumed"}
 
 
+def _run_is_active(run_id: str) -> bool:
+    with _workers_lock:
+        t = _workers.get(run_id)
+        return bool(t and t.is_alive())
+
+
 @app.get("/api/runs/{run_id}/events")
 async def api_events(run_id: str) -> StreamingResponse:
+    state_path = STATE_DIR / f"{run_id}.json"
+    state_exists = state_path.exists()
+    active = _run_is_active(run_id)
+
+    # Unknown run AND no worker: 404.
+    if not state_exists and not active:
+        raise HTTPException(404, "run not found")
+
     sub = BUS.subscribe(run_id)
 
     def gen():
         try:
+            # If the run is already terminal, emit a synthetic final status
+            # (only if the bus history doesn't already carry a terminal event
+            # — subscribe() already replayed history).
+            if state_exists and not active:
+                try:
+                    data = json.loads(state_path.read_text())
+                    status = data.get("status") or "completed"
+                    history_types = {e.get("type") for e in BUS.history(run_id)}
+                    if "status" not in history_types:
+                        yield (
+                            "data: "
+                            + json.dumps({"type": "status", "status": status},
+                                         default=str)
+                            + "\n\n"
+                        )
+                    yield "data: " + json.dumps({"type": "_terminal"}) + "\n\n"
+                    return
+                except json.JSONDecodeError:
+                    pass
+
             for ev in sub.iter_events(timeout=15.0):
                 yield f"data: {json.dumps(ev, default=str)}\n\n"
         finally:

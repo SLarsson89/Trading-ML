@@ -1,11 +1,17 @@
 """Optimizer: iterates all (symbol, strategy, params, exits) combinations,
-runs backtest, publishes progress events, supports resume + stop."""
+runs backtest, publishes progress events, supports resume + stop.
+
+Parallelization: if config['workers'] > 1, combos are dispatched to a
+ProcessPoolExecutor whose workers share the symbol→DataFrame map via an
+initializer (avoids per-task pickling of large frames).
+"""
 from __future__ import annotations
 
 import json
 import logging
-import math
+import os
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -24,6 +30,11 @@ from .ranking import rank_results
 
 
 log = logging.getLogger(__name__)
+
+
+# Per-process globals populated by the pool initializer.
+_WORKER_DATA: dict[str, pd.DataFrame] = {}
+_WORKER_ENGINE_PARAMS: dict = {}
 
 
 def _load_data(config: dict) -> dict[str, pd.DataFrame]:
@@ -60,15 +71,15 @@ def _build_exits(exits_cfg: dict) -> dict:
     }
 
 
-def _make_engine(config: dict) -> BacktestEngine:
+def _make_engine(engine_params: dict) -> BacktestEngine:
     return BacktestEngine(
-        initial_capital=config.get("initial_capital", 10000),
-        commission_pct=config.get("commission_pct", 0.0005),
-        slippage_pct=config.get("slippage_pct", 0.0002),
+        initial_capital=engine_params.get("initial_capital", 10000),
+        commission_pct=engine_params.get("commission_pct", 0.0005),
+        slippage_pct=engine_params.get("slippage_pct", 0.0002),
     )
 
 
-def _strategy_for(combo: dict) -> Callable:
+def _strategy_for(combo: dict):
     strat_name = combo["strategy"]
     if strat_name.startswith("ml_"):
         return MLStrategy(name=strat_name, params=combo["params"])
@@ -87,6 +98,57 @@ def _summarize_data(data: dict[str, pd.DataFrame]) -> dict:
             "last": str(df.index.max()),
         }
     return out
+
+
+def _run_single(
+    sym: str,
+    combo: dict,
+    df: pd.DataFrame,
+    engine: BacktestEngine,
+    initial_capital: float,
+) -> dict:
+    try:
+        strat = _strategy_for(combo)
+        signals = strat.generate_signals(df)
+        exits = ExitConfig(
+            stop_loss_pct=combo["exits"].get("stop_loss_pct"),
+            take_profit_pct=combo["exits"].get("take_profit_pct"),
+            trailing_stop_pct=combo["exits"].get("trailing_stop_pct"),
+        )
+        bt = engine.run(df, signals, exits)
+        return {
+            "symbol": sym,
+            "strategy": combo["strategy"],
+            "params": combo["params"],
+            "exits": combo["exits"],
+            "combo_key": combo["key"],
+            "metrics": bt["metrics"],
+        }
+    except Exception as err:  # noqa: BLE001
+        log.exception("backtest failed for %s %s", sym, combo["key"])
+        return {
+            "symbol": sym,
+            "strategy": combo["strategy"],
+            "params": combo["params"],
+            "exits": combo["exits"],
+            "combo_key": combo["key"],
+            "metrics": _empty_metrics(initial_capital),
+            "error": str(err),
+        }
+
+
+def _worker_init(data: dict[str, pd.DataFrame], engine_params: dict) -> None:
+    global _WORKER_DATA, _WORKER_ENGINE_PARAMS
+    _WORKER_DATA = data
+    _WORKER_ENGINE_PARAMS = engine_params
+
+
+def _worker_run(sym: str, combo: dict) -> dict:
+    engine = _make_engine(_WORKER_ENGINE_PARAMS)
+    return _run_single(
+        sym, combo, _WORKER_DATA[sym], engine,
+        _WORKER_ENGINE_PARAMS.get("initial_capital", 10000),
+    )
 
 
 def run_optimization(
@@ -128,75 +190,48 @@ def run_optimization(
     ml_combos = build_ml_combinations(config.get("ml", {}), exits_grid)
     combos = rule_combos + ml_combos
 
-    # Cartesian with symbols
     tasks: list[tuple[str, dict]] = [
         (s, c) for s in symbols for c in combos if not data.get(s, pd.DataFrame()).empty
     ]
     total = len(tasks)
     publish(run_id, {"type": "total", "total": total, "combos": len(combos), "symbols": len(symbols)})
 
-    # 3) resume skip
     completed = state.completed_keys()
 
-    # 4) run
-    engine = _make_engine(config)
+    engine_params = {
+        "initial_capital": config.get("initial_capital", 10000),
+        "commission_pct": config.get("commission_pct", 0.0005),
+        "slippage_pct": config.get("slippage_pct", 0.0002),
+    }
     results: list[dict] = list(state.data.get("partial_results", []))
     top_n = config.get("top_n_results", 10)
     weights = config.get("ranking_weights", {})
+
+    pending: list[tuple[str, dict]] = [
+        (s, c) for (s, c) in tasks if f"{s}:{c['key']}" not in completed
+    ]
 
     publish(run_id, {"type": "phase", "phase": "backtesting"})
     started = time.time()
     done = len(completed)
     last_top_emit = 0.0
 
-    for sym, combo in tasks:
-        if state.stop_requested():
-            publish(run_id, {"type": "status", "status": "stopping"})
-            break
+    workers = int(config.get("workers", 0) or 0)
+    if workers <= 0:
+        workers = max(1, (os.cpu_count() or 2) - 1)
+    # Small grids: sequential is faster (avoids process startup).
+    use_pool = workers > 1 and len(pending) >= 32
 
-        task_key = f"{sym}:{combo['key']}"
-        if task_key in completed:
-            continue
-
-        df = data[sym]
-        try:
-            strat = _strategy_for(combo)
-            signals = strat.generate_signals(df)
-            exits = ExitConfig(
-                stop_loss_pct=combo["exits"].get("stop_loss_pct"),
-                take_profit_pct=combo["exits"].get("take_profit_pct"),
-                trailing_stop_pct=combo["exits"].get("trailing_stop_pct"),
-            )
-            bt = engine.run(df, signals, exits)
-            row = {
-                "symbol": sym,
-                "strategy": combo["strategy"],
-                "params": combo["params"],
-                "exits": combo["exits"],
-                "combo_key": combo["key"],
-                "metrics": bt["metrics"],
-            }
-        except Exception as err:  # noqa: BLE001
-            log.exception("backtest failed for %s %s", sym, combo["key"])
-            row = {
-                "symbol": sym,
-                "strategy": combo["strategy"],
-                "params": combo["params"],
-                "exits": combo["exits"],
-                "combo_key": combo["key"],
-                "metrics": _empty_metrics(config.get("initial_capital", 10000)),
-                "error": str(err),
-            }
-
+    def _emit_progress(row: dict) -> None:
+        nonlocal done, last_top_emit
         results.append(row)
-        state.add_result(task_key, row)
+        state.add_result(f"{row['symbol']}:{row['combo_key']}", row)
         done += 1
-
-        # emit periodic progress
         now = time.time()
         if now - last_top_emit > 0.75 or done == total or done % 25 == 0:
             elapsed = now - started
-            rate = (done - len(completed)) / elapsed if elapsed > 0 else 0
+            processed = done - len(completed)
+            rate = processed / elapsed if elapsed > 0 else 0
             remaining = max(total - done, 0)
             eta = remaining / rate if rate > 0 else None
             publish(run_id, {
@@ -207,14 +242,59 @@ def run_optimization(
                 "rate_per_s": rate,
                 "eta_s": eta,
             })
-            # live top-10
             tops = rank_results(results, weights=weights, top_n=top_n)
             publish(run_id, {"type": "top", "top": tops["top_by_score"]})
             last_top_emit = now
 
-    # 5) finalize
+    stopped_early = False
+    if use_pool:
+        with ProcessPoolExecutor(
+            max_workers=workers,
+            initializer=_worker_init,
+            initargs=(data, engine_params),
+        ) as pool:
+            futures = {}
+            for sym, combo in pending:
+                if state.stop_requested():
+                    stopped_early = True
+                    break
+                fut = pool.submit(_worker_run, sym, combo)
+                futures[fut] = (sym, combo)
+            if stopped_early:
+                publish(run_id, {"type": "status", "status": "stopping"})
+            for fut in as_completed(futures):
+                if state.stop_requested() and not stopped_early:
+                    stopped_early = True
+                    publish(run_id, {"type": "status", "status": "stopping"})
+                try:
+                    row = fut.result()
+                except Exception as err:  # noqa: BLE001
+                    sym, combo = futures[fut]
+                    log.exception("worker failed for %s %s", sym, combo["key"])
+                    row = {
+                        "symbol": sym,
+                        "strategy": combo["strategy"],
+                        "params": combo["params"],
+                        "exits": combo["exits"],
+                        "combo_key": combo["key"],
+                        "metrics": _empty_metrics(engine_params["initial_capital"]),
+                        "error": str(err),
+                    }
+                _emit_progress(row)
+    else:
+        engine = _make_engine(engine_params)
+        for sym, combo in pending:
+            if state.stop_requested():
+                stopped_early = True
+                publish(run_id, {"type": "status", "status": "stopping"})
+                break
+            row = _run_single(
+                sym, combo, data[sym], engine, engine_params["initial_capital"]
+            )
+            _emit_progress(row)
+
     final_rank = rank_results(results, weights=weights, top_n=top_n)
-    status = "stopped" if state.stop_requested() else "completed"
+    status = "stopped" if (stopped_early or state.stop_requested()) else "completed"
     finished_at = datetime.now(timezone.utc).isoformat()
 
     summary = {

@@ -5,6 +5,8 @@ Free, no API key. Intraday history is limited:
   5m/15m/30m : 60 days total
   1h  : 730 days total
   1d  : unlimited
+
+Long ranges are split into chunks that respect the per-request window.
 """
 from __future__ import annotations
 
@@ -13,6 +15,15 @@ import pandas as pd
 
 _HISTORY_LIMIT_DAYS = {
     "1m": 30,
+    "5m": 60,
+    "15m": 60,
+    "30m": 60,
+    "1h": 730,
+}
+
+# Max days per request (yfinance limit).
+_PER_REQUEST_DAYS = {
+    "1m": 7,
     "5m": 60,
     "15m": 60,
     "30m": 60,
@@ -32,18 +43,41 @@ class YFinanceProvider:
             raise ImportError(
                 "yfinance required: pip install -r requirements.txt"
             ) from exc
-        df = yf.download(
-            symbol,
-            start=start,
-            end=end,
-            interval=interval,
-            auto_adjust=True,
-            progress=False,
-            threads=False,
-        )
-        if df is None or df.empty:
+
+        start_ts = pd.Timestamp(start)
+        end_ts = pd.Timestamp(end)
+        chunk_days = _PER_REQUEST_DAYS.get(interval)
+        if chunk_days is None or (end_ts - start_ts).days <= chunk_days:
+            windows = [(start_ts, end_ts)]
+        else:
+            windows = []
+            cur = start_ts
+            step = pd.Timedelta(days=chunk_days)
+            while cur < end_ts:
+                nxt = min(cur + step, end_ts)
+                windows.append((cur, nxt))
+                cur = nxt
+
+        frames: list[pd.DataFrame] = []
+        for w_start, w_end in windows:
+            df = yf.download(
+                symbol,
+                start=w_start.strftime("%Y-%m-%d"),
+                end=w_end.strftime("%Y-%m-%d"),
+                interval=interval,
+                auto_adjust=True,
+                progress=False,
+                threads=False,
+            )
+            if df is None or df.empty:
+                continue
+            frames.append(self._normalize(df))
+
+        if not frames:
             return pd.DataFrame()
-        return self._normalize(df)
+        out = pd.concat(frames)
+        out = out[~out.index.duplicated(keep="first")].sort_index()
+        return out
 
     def validate(self, symbol: str, start: str, end: str, interval: str) -> list[str]:
         warnings: list[str] = []

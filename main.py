@@ -133,17 +133,6 @@ def main(argv=None) -> int:
         elif t == "data_summary":
             print(f"[data] {ev['data_summary']}")
 
-    # subscribe to BUS and print (before we start, so we catch everything)
-    from threading import Thread
-
-    def _drain():
-        sub = BUS.subscribe(run_id or "__pending__")  # will be replaced by real id
-        for ev in sub.iter_events(timeout=5.0):
-            _print_event(run_id or "", ev)
-
-    # Simpler: print inline via custom publish
-    events_log: list = []
-
     def publish(rid: str, ev: dict) -> None:
         BUS.publish(rid, ev)
         _print_event(rid, ev)

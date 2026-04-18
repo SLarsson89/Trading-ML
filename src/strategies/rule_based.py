@@ -1,4 +1,9 @@
-"""Rule-based strategies built from registered indicators."""
+"""Rule-based strategies built from registered indicators.
+
+All signal functions are vectorized using a hysteresis pattern:
+    mark +1 where entry condition fires, -1 where exit fires,
+    forward-fill the latest event, interpret positive = holding.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,6 +25,20 @@ class RuleStrategy:
         return self.signal_fn(df, self.params).fillna(0).astype(int)
 
 
+def _hysteresis(enter: pd.Series, exit_: pd.Series, index) -> pd.Series:
+    """Return Series of 1/0 by forward-filling the most recent enter/exit event.
+
+    enter, exit_ are boolean Series aligned to `index`. An enter event sets
+    state to 1; an exit event sets state to 0; everything else holds the
+    previous state. Handles NaN (treat as no event).
+    """
+    state = pd.Series(np.nan, index=index, dtype=float)
+    state[enter.fillna(False).astype(bool)] = 1.0
+    state[exit_.fillna(False).astype(bool)] = 0.0
+    state = state.ffill().fillna(0.0)
+    return state.astype(int)
+
+
 def _sma_cross_signals(df: pd.DataFrame, p: dict) -> pd.Series:
     fast = ind.get("sma").func(df, period=p["fast"])
     slow = ind.get("sma").func(df, period=p["slow"])
@@ -34,20 +53,7 @@ def _ema_cross_signals(df: pd.DataFrame, p: dict) -> pd.Series:
 
 def _rsi_signals(df: pd.DataFrame, p: dict) -> pd.Series:
     r = ind.get("rsi").func(df, period=p["period"])
-    pos = pd.Series(0, index=df.index)
-    holding = False
-    oversold = p["oversold"]
-    overbought = p["overbought"]
-    for i, val in enumerate(r.values):
-        if np.isnan(val):
-            pos.iloc[i] = 1 if holding else 0
-            continue
-        if not holding and val < oversold:
-            holding = True
-        elif holding and val > overbought:
-            holding = False
-        pos.iloc[i] = 1 if holding else 0
-    return pos
+    return _hysteresis(r < p["oversold"], r > p["overbought"], df.index)
 
 
 def _macd_signals(df: pd.DataFrame, p: dict) -> pd.Series:
@@ -57,39 +63,12 @@ def _macd_signals(df: pd.DataFrame, p: dict) -> pd.Series:
 
 def _bollinger_signals(df: pd.DataFrame, p: dict) -> pd.Series:
     b = ind.get("bollinger").func(df, period=p["period"], num_std=p["num_std"])
-    close = df["close"]
-    pos = pd.Series(0, index=df.index)
-    holding = False
-    for i in range(len(df)):
-        lower = b["lower"].iloc[i]
-        mid = b["mid"].iloc[i]
-        c = close.iloc[i]
-        if np.isnan(lower) or np.isnan(mid):
-            pos.iloc[i] = 1 if holding else 0
-            continue
-        if not holding and c < lower:
-            holding = True
-        elif holding and c > mid:
-            holding = False
-        pos.iloc[i] = 1 if holding else 0
-    return pos
+    return _hysteresis(df["close"] < b["lower"], df["close"] > b["mid"], df.index)
 
 
 def _stochastic_signals(df: pd.DataFrame, p: dict) -> pd.Series:
     s = ind.get("stochastic").func(df, k=p["k"], d=p["d"])
-    pos = pd.Series(0, index=df.index)
-    holding = False
-    for i in range(len(df)):
-        k_val = s["k"].iloc[i]
-        if np.isnan(k_val):
-            pos.iloc[i] = 1 if holding else 0
-            continue
-        if not holding and k_val < p["oversold"]:
-            holding = True
-        elif holding and k_val > p["overbought"]:
-            holding = False
-        pos.iloc[i] = 1 if holding else 0
-    return pos
+    return _hysteresis(s["k"] < p["oversold"], s["k"] > p["overbought"], df.index)
 
 
 def _adx_trend_signals(df: pd.DataFrame, p: dict) -> pd.Series:
@@ -106,34 +85,12 @@ def _atr_breakout_signals(df: pd.DataFrame, p: dict) -> pd.Series:
 
 def _williams_signals(df: pd.DataFrame, p: dict) -> pd.Series:
     w = ind.get("williams_r").func(df, period=p["period"])
-    pos = pd.Series(0, index=df.index)
-    holding = False
-    for i, val in enumerate(w.values):
-        if np.isnan(val):
-            pos.iloc[i] = 1 if holding else 0
-            continue
-        if not holding and val < p["oversold"]:
-            holding = True
-        elif holding and val > p["overbought"]:
-            holding = False
-        pos.iloc[i] = 1 if holding else 0
-    return pos
+    return _hysteresis(w < p["oversold"], w > p["overbought"], df.index)
 
 
 def _cci_signals(df: pd.DataFrame, p: dict) -> pd.Series:
     c = ind.get("cci").func(df, period=p["period"])
-    pos = pd.Series(0, index=df.index)
-    holding = False
-    for i, val in enumerate(c.values):
-        if np.isnan(val):
-            pos.iloc[i] = 1 if holding else 0
-            continue
-        if not holding and val < p["low"]:
-            holding = True
-        elif holding and val > p["high"]:
-            holding = False
-        pos.iloc[i] = 1 if holding else 0
-    return pos
+    return _hysteresis(c < p["low"], c > p["high"], df.index)
 
 
 STRATEGY_FACTORIES: Dict[str, Callable] = {

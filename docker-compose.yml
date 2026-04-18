@@ -4,8 +4,10 @@ services:
     image: trading-ml:latest
     container_name: trading-ml
     restart: unless-stopped
+    # Bind to localhost only for safety (UI has no auth).
+    # Expose externally only behind nginx/Caddy with basic auth.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       - TZ=UTC
     volumes:

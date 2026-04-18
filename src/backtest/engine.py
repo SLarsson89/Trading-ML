@@ -86,7 +86,7 @@ class BacktestEngine:
 
                 if exit_price is None and ts is not None:
                     trail_px = highest_since_entry * (1 - ts)
-                    if lows[i] <= trail_px and trail_px >= entry_price * (1 - (sl or 1.0)):
+                    if lows[i] <= trail_px:
                         exit_price = trail_px
                         exit_reason = "trailing_stop"
 

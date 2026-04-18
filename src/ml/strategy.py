@@ -22,6 +22,9 @@ class MLStrategy:
         train_fraction = self.params.get("train_fraction", 0.7)
         horizon = self.params.get("label_horizon_bars", 5)
         threshold = self.params.get("label_threshold_pct", 0.01)
+        # Probability threshold for taking a long signal. 0.5 matches
+        # predict()'s default; tune higher for higher-conviction trades.
+        proba_threshold = self.params.get("proba_threshold", 0.5)
 
         features = build_features(df)
         labels = forward_return_label(df, horizon=horizon, threshold=threshold)
@@ -43,7 +46,16 @@ class MLStrategy:
 
         model = build_model(model_name)
         model.fit(X_train, y_train)
-        preds = model.predict(X_test)
+
+        if hasattr(model, "predict_proba"):
+            proba = model.predict_proba(X_test)
+            # Locate the index of the positive class (label == 1). If the
+            # model only saw one class in training we already returned above.
+            classes = list(getattr(model, "classes_", [0, 1]))
+            pos_idx = classes.index(1) if 1 in classes else len(classes) - 1
+            preds = (proba[:, pos_idx] >= proba_threshold).astype(int)
+        else:
+            preds = model.predict(X_test).astype(int)
 
         out = pd.Series(0, index=df.index)
         out.loc[combined.iloc[split:].index] = preds

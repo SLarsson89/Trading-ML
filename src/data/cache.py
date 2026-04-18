@@ -2,6 +2,10 @@
 
 Keyed by (symbol, interval, provider). Parquet on disk + index.json with
 the date range covered so we can serve from cache without re-hitting the API.
+
+All timestamps are normalized to tz-naive UTC on both save and load so
+downstream code can compare against naive config strings like "2025-01-01"
+without TypeError.
 """
 from __future__ import annotations
 
@@ -19,6 +23,19 @@ _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 def _safe(name: str) -> str:
     return _SAFE_NAME.sub("_", name)
+
+
+def _to_naive_utc(ts) -> pd.Timestamp:
+    ts = pd.Timestamp(ts)
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert("UTC").tz_localize(None)
+    return ts
+
+
+def _naive_utc_index(idx: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    if idx.tz is not None:
+        return idx.tz_convert("UTC").tz_localize(None)
+    return idx
 
 
 class DataCache:
@@ -51,10 +68,10 @@ class DataCache:
         meta = self._index.get(self._key(symbol, interval, provider))
         if not meta:
             return False
-        cached_start = pd.Timestamp(meta["start"]).tz_localize(None)
-        cached_end = pd.Timestamp(meta["end"]).tz_localize(None)
-        req_start = pd.Timestamp(start).tz_localize(None)
-        req_end = pd.Timestamp(end).tz_localize(None)
+        cached_start = _to_naive_utc(meta["start"])
+        cached_end = _to_naive_utc(meta["end"])
+        req_start = _to_naive_utc(start)
+        req_end = _to_naive_utc(end)
         return cached_start <= req_start and cached_end >= req_end
 
     def load(
@@ -71,12 +88,11 @@ class DataCache:
         df = pd.read_parquet(path)
         if df.empty:
             return df
-        if df.index.tz is not None:
-            df.index = df.index.tz_convert("UTC").tz_localize(None)
+        df.index = _naive_utc_index(pd.DatetimeIndex(df.index))
         if start is not None:
-            df = df[df.index >= pd.Timestamp(start)]
+            df = df[df.index >= _to_naive_utc(start)]
         if end is not None:
-            df = df[df.index <= pd.Timestamp(end)]
+            df = df[df.index <= _to_naive_utc(end)]
         return df
 
     def save(
@@ -84,16 +100,17 @@ class DataCache:
     ) -> None:
         if df is None or df.empty:
             return
-        if df.index.tz is not None:
-            df = df.copy()
-            df.index = df.index.tz_convert("UTC").tz_localize(None)
+        df = df.copy()
+        df.index = _naive_utc_index(pd.DatetimeIndex(df.index))
         path = self._path(symbol, interval, provider)
-        existing = pd.read_parquet(path) if path.exists() else None
-        if existing is not None and not existing.empty:
-            if existing.index.tz is not None:
-                existing.index = existing.index.tz_convert("UTC").tz_localize(None)
-            combined = pd.concat([existing, df])
-            combined = combined[~combined.index.duplicated(keep="last")].sort_index()
+        if path.exists():
+            existing = pd.read_parquet(path)
+            if not existing.empty:
+                existing.index = _naive_utc_index(pd.DatetimeIndex(existing.index))
+                combined = pd.concat([existing, df])
+                combined = combined[~combined.index.duplicated(keep="last")].sort_index()
+            else:
+                combined = df.sort_index()
         else:
             combined = df.sort_index()
         combined.to_parquet(path)
