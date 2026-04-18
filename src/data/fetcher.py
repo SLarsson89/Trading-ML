@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import random
+import threading
 import time
 from typing import Optional
 
@@ -49,12 +50,17 @@ class DataFetcher:
         self.max_backoff = max_backoff_seconds
         self.max_retries = max_retries
         self._last_request = 0.0
+        # Serializes throttle+fetch-issue so concurrent callers honour the
+        # per-minute cap. Network waits outside the critical section still
+        # overlap across threads.
+        self._throttle_lock = threading.Lock()
 
     def _throttle(self) -> None:
-        elapsed = time.time() - self._last_request
-        if elapsed < self.min_interval:
-            time.sleep(self.min_interval - elapsed)
-        self._last_request = time.time()
+        with self._throttle_lock:
+            elapsed = time.time() - self._last_request
+            if elapsed < self.min_interval:
+                time.sleep(self.min_interval - elapsed)
+            self._last_request = time.time()
 
     def validate(self, symbol: str, start: str, end: str, interval: str) -> list[str]:
         return self.provider.validate(symbol, start, end, interval)

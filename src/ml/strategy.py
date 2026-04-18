@@ -49,10 +49,10 @@ class MLStrategy:
 
         if hasattr(model, "predict_proba"):
             proba = model.predict_proba(X_test)
-            # Locate the index of the positive class (label == 1). If the
-            # model only saw one class in training we already returned above.
-            classes = list(getattr(model, "classes_", [0, 1]))
-            pos_idx = classes.index(1) if 1 in classes else len(classes) - 1
+            # The earlier unique-labels check guarantees both classes were
+            # seen during training, so classes_ always contains 1.
+            classes = list(model.classes_)
+            pos_idx = classes.index(1)
             preds = (proba[:, pos_idx] >= proba_threshold).astype(int)
         else:
             preds = model.predict(X_test).astype(int)

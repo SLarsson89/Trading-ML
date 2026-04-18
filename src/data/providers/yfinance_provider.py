@@ -60,6 +60,8 @@ class YFinanceProvider:
 
         frames: list[pd.DataFrame] = []
         for w_start, w_end in windows:
+            # yfinance only accepts date-granularity bounds; sub-day precision
+            # in callers' start/end is intentionally truncated.
             df = yf.download(
                 symbol,
                 start=w_start.strftime("%Y-%m-%d"),

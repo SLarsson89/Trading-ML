@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -57,9 +57,26 @@ def _load_data(config: dict) -> dict[str, pd.DataFrame]:
     interval = config.get("interval", "1d")
     symbols = normalize_list(config["symbols"])
     data: dict[str, pd.DataFrame] = {}
-    for s in symbols:
-        df = fetcher.get(s, period.get("start"), period.get("end"), interval)
-        data[s] = df
+    # Fetches are IO-bound (HTTP to yfinance/Alpaca). Run them concurrently
+    # with a small pool; the fetcher's shared throttle lock keeps the
+    # per-minute request cap intact across threads.
+    max_fetch = min(len(symbols), max(1, config.get("fetch_workers", 4)))
+    if max_fetch <= 1 or len(symbols) <= 1:
+        for s in symbols:
+            data[s] = fetcher.get(s, period.get("start"), period.get("end"), interval)
+        return data
+    with ThreadPoolExecutor(max_workers=max_fetch) as pool:
+        futs = {
+            pool.submit(fetcher.get, s, period.get("start"), period.get("end"), interval): s
+            for s in symbols
+        }
+        for f in as_completed(futs):
+            s = futs[f]
+            try:
+                data[s] = f.result()
+            except Exception as err:  # noqa: BLE001
+                log.exception("fetch failed for %s: %s", s, err)
+                data[s] = pd.DataFrame()
     return data
 
 

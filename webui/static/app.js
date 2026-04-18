@@ -342,9 +342,15 @@ function subscribe(runId) {
   SSE.onerror = () => { /* browser will auto-reconnect */ };
 }
 
+const TERMINAL_STATUSES = new Set(["completed", "stopped", "error"]);
+
+function closeSse() {
+  if (SSE) { SSE.close(); SSE = null; }
+}
+
 function handleEvent(ev) {
   const log = $("#event-log");
-  if (ev.type !== "heartbeat") {
+  if (ev.type !== "heartbeat" && ev.type !== "_terminal") {
     log.textContent += JSON.stringify(ev) + "\n";
     log.scrollTop = log.scrollHeight;
   }
@@ -358,8 +364,13 @@ function handleEvent(ev) {
     renderLiveTop(ev.top);
   } else if (ev.type === "status") {
     $("#run-status").textContent = ev.status;
+    if (TERMINAL_STATUSES.has(ev.status)) {
+      closeSse();
+    }
   } else if (ev.type === "phase") {
     $("#p-phase").textContent = ev.phase;
+  } else if (ev.type === "_terminal") {
+    closeSse();
   }
 }
 

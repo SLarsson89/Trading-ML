@@ -20,7 +20,7 @@ import json
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import (
@@ -72,8 +72,8 @@ class Period(BaseModel):
     end: str = Field(..., min_length=8, max_length=32)
 
 
-class RunRequest(BaseModel):
-    """Validated subset of the run config. Unknown keys are passed through."""
+class _ConfigBase(BaseModel):
+    """Shared validation for run / saved-default payloads."""
     model_config = ConfigDict(extra="allow")
 
     symbols: list[str] = Field(..., min_length=1, max_length=50)
@@ -104,28 +104,12 @@ class RunRequest(BaseModel):
         return v
 
 
-class ConfigPayload(BaseModel):
-    """Same validation as RunRequest; used for the saved-default endpoint."""
-    model_config = ConfigDict(extra="allow")
+class RunRequest(_ConfigBase):
+    """Body of POST /api/runs — unknown keys pass through."""
 
-    symbols: list[str] = Field(..., min_length=1)
-    provider: str
-    interval: str
-    period: Period
 
-    @field_validator("provider")
-    @classmethod
-    def _valid_provider(cls, v: str) -> str:
-        if v not in _VALID_PROVIDERS:
-            raise ValueError(f"provider must be one of {sorted(_VALID_PROVIDERS)}")
-        return v
-
-    @field_validator("interval")
-    @classmethod
-    def _valid_interval(cls, v: str) -> str:
-        if v not in _VALID_INTERVALS:
-            raise ValueError(f"interval must be one of {sorted(_VALID_INTERVALS)}")
-        return v
+class ConfigPayload(_ConfigBase):
+    """Body of PUT /api/config — unknown keys pass through."""
 
 
 class AlpacaSecrets(BaseModel):

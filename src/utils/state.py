@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -45,6 +46,10 @@ class RunState:
         self.path = Path(state_dir) / f"{run_id}.json"
         self.lock_path = self.path.with_suffix(".lock")
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # stop_requested() is polled in the optimizer hot loop; cache for
+        # ~250ms to avoid N disk reads per combo on slow storage.
+        self._stop_cache_ts: float = 0.0
+        self._stop_cache_val: bool = False
         with self._locked():
             self._data = self._read_from_disk()
 
@@ -84,6 +89,12 @@ class RunState:
 
     @property
     def data(self) -> dict:
+        """Return the cached in-memory snapshot.
+
+        NOTE: this can diverge from disk if another process/thread has
+        written since the last read. Call `refresh()` first when you need
+        the latest view (e.g. to check stop_requested from a fresh instance).
+        """
         return self._data
 
     def set(self, **kwargs) -> None:
@@ -119,13 +130,22 @@ class RunState:
         with self._locked():
             self._data = self._read_from_disk()
 
+    _STOP_TTL_S = 0.25
+
     def stop_requested(self) -> bool:
-        # Cheap re-read: workers poll this between combos.
+        now = time.monotonic()
+        if self._stop_cache_val:
+            # Latched true once observed — never un-latches within this instance.
+            return True
+        if now - self._stop_cache_ts < self._STOP_TTL_S:
+            return self._stop_cache_val
         try:
             on_disk = self._read_from_disk()
         except Exception:
             on_disk = self._data
-        return bool(on_disk.get("stop_requested"))
+        self._stop_cache_val = bool(on_disk.get("stop_requested"))
+        self._stop_cache_ts = now
+        return self._stop_cache_val
 
     def completed_keys(self) -> set[str]:
         return set(self._data.get("completed_keys", []))
