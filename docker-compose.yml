@@ -8,7 +8,7 @@ services:
     # in .env to expose externally. When exposing externally, ALSO set
     # UI_AUTH_USER/UI_AUTH_PASS so the UI is behind HTTP Basic Auth.
     ports:
-      - "${BIND_HOST:-127.0.0.1}:${BIND_PORT:-8000}:8000"
+      - "${BIND_HOST:-127.0.0.1}:${BIND_PORT:-8765}:8000"
     environment:
       - TZ=UTC
       - UI_AUTH_USER=${UI_AUTH_USER:-}

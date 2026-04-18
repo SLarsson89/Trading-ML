@@ -15,7 +15,7 @@ drawdown och kombinerad score.
 - Lokal parquet-cache så samma data aldrig hämtas två gånger.
 - Rate-limit-hantering med exponentiell backoff.
 - **Resume** — avbrott (Ctrl+C, container-restart, rate-limit-timeout) återupptas från state-filen.
-- **Web-UI** på http://localhost:8000 med live progress, ETA, live topp-10, Stop-knapp och JSON-nedladdning.
+- **Web-UI** på http://localhost:8765 med live progress, ETA, live topp-10, Stop-knapp och JSON-nedladdning.
 - CLI som alternativ.
 
 ## Snabbstart
@@ -24,7 +24,7 @@ drawdown och kombinerad score.
 
 ```bash
 docker compose up --build
-# öppna http://localhost:8000
+# öppna http://localhost:8765
 ```
 
 ### Lokalt
@@ -44,7 +44,7 @@ python main.py
 
 ## Allt konfigureras från UI:t
 
-Öppna http://localhost:8000 och konfigurera:
+Öppna http://localhost:8765 och konfigurera:
 
 - **Symboler** (chip-multiselect, fri input, aliaser som `S&P500 → ^GSPC`).
 - **Datakälla** (yfinance eller Alpaca; Alpaca-nycklar matas in här).
@@ -178,7 +178,8 @@ dynamiskt.
 
 ## Portar och volymer i Docker
 
-- **Port 8000** — webbgränssnittet (mappas från host).
+- **Port 8765** (host) → **8000** (container) — webbgränssnittet. Ändras
+  med `BIND_PORT` i `.env`.
 - **Volymer** som måste mountas för persistens:
   - `./data_cache → /app/data_cache` (parquet-cache)
   - `./results → /app/results` (JSON-resultat)
@@ -198,7 +199,7 @@ Ingen autentisering behövs eftersom ingen utifrån kan nå tjänsten.
 
 ```bash
 docker compose up --build
-# http://localhost:8000
+# http://localhost:8765
 ```
 
 ### VPS / extern åtkomst
