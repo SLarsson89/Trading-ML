@@ -5,6 +5,8 @@ let INDICATORS = [];
 let SYMBOLS = [];
 let CURRENT_RUN = null;
 let SSE = null;
+let RUN_DETAILS = null;
+const STATUS_CLASS_PREFIX = "is-";
 
 // ---- utils -------------------------------------------------------------
 const $ = (sel) => document.querySelector(sel);
@@ -13,9 +15,13 @@ const fmtPct = (n) => (n === null || n === undefined) ? "—" : (n * 100).toFixe
 const fmtNum = (n, d = 2) => (n === null || n === undefined) ? "—" : Number(n).toFixed(d);
 const fmtEta = (s) => {
   if (s === null || s === undefined) return "—";
-  if (s < 60) return `${s.toFixed(0)}s`;
-  if (s < 3600) return `${(s / 60).toFixed(1)}m`;
-  return `${(s / 3600).toFixed(1)}h`;
+  const totalSeconds = Math.max(0, Math.round(s));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
+  if (minutes > 0) return `${minutes}m ${seconds}s`;
+  return `${seconds}s`;
 };
 
 function parseList(str, { allowNull = true, numeric = true } = {}) {
@@ -34,6 +40,89 @@ function parseList(str, { allowNull = true, numeric = true } = {}) {
 
 function joinList(arr) {
   return (arr || []).map((x) => x === null ? "null" : x).join(", ");
+}
+
+function parseDynamicTrailingList(str) {
+  if (!str || !str.trim()) return [];
+  return str
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [basePart, rulesPart = ""] = line.split("|");
+      const base = Number(basePart.trim());
+      if (Number.isNaN(base)) return null;
+      const rules = rulesPart
+        .split(",")
+        .map((chunk) => chunk.trim())
+        .filter(Boolean)
+        .map((chunk) => {
+          const [profitPart, trailPart] = chunk.split("->").map((x) => x.trim());
+          const profit = Number(profitPart);
+          const trail = Number(trailPart);
+          if (Number.isNaN(profit) || Number.isNaN(trail)) return null;
+          return { profit_pct: profit, trail_pct: trail };
+        })
+        .filter(Boolean);
+      return { base_trail_pct: base, rules };
+    })
+    .filter(Boolean);
+}
+
+function joinDynamicTrailingList(items) {
+  return (items || [])
+    .filter(Boolean)
+    .map((item) => {
+      const rules = (item.rules || [])
+        .map((rule) => `${rule.profit_pct}->${rule.trail_pct}`)
+        .join(", ");
+      return rules ? `${item.base_trail_pct}|${rules}` : `${item.base_trail_pct}`;
+    })
+    .join("\n");
+}
+
+function setRunStatus(status) {
+  const node = $("#run-status");
+  if (!node) return;
+  node.textContent = status || "—";
+  node.className = "status-pill";
+  if (status) {
+    node.classList.add(`${STATUS_CLASS_PREFIX}${String(status).replace(/[^a-z0-9_-]/gi, "_")}`);
+  }
+}
+
+function humanizePhase(phase) {
+  const labels = {
+    fetching_data: "Hämtar marknadsdata",
+    building_combinations: "Bygger strategikombinationer",
+    backtesting: "Kör backtests",
+  };
+  return labels[phase] || phase || "—";
+}
+
+function refreshHero(winRows = [], returnRows = [], drawdownRows = [], status = null) {
+  const bestReturn = returnRows[0];
+  const bestWinrate = winRows[0];
+  const bestDrawdown = drawdownRows[0];
+
+  $("#hero-best-return").textContent = bestReturn ? fmtPct(bestReturn.aggregate_metrics.total_return) : "—";
+  $("#hero-best-return-meta").textContent = bestReturn
+    ? `${bestReturn.strategy} • snitt ${fmtPct(bestReturn.aggregate_metrics.average_return)}`
+    : "Ingen kvalificerad strategi ännu";
+
+  $("#hero-best-winrate").textContent = bestWinrate ? fmtPct(bestWinrate.aggregate_metrics.win_rate) : "—";
+  $("#hero-best-winrate-meta").textContent = bestWinrate
+    ? `${bestWinrate.strategy} • golv ${fmtPct(bestWinrate.aggregate_metrics.min_symbol_return)}`
+    : "Ingen kvalificerad strategi ännu";
+
+  const currentStatus = status || $("#run-status").textContent || "standby";
+  $("#hero-status-label").textContent = currentStatus;
+  $("#hero-status-meta").textContent =
+    `${$("#p-qualified").textContent} kvalificerade strategier • ${humanizePhase($("#p-phase").textContent)}`;
+  $("#terminal-summary").textContent =
+    bestReturn || bestWinrate || bestDrawdown
+      ? "Topplistorna visar nu vinnare på return, winrate och lägsta drawdown för hela symbolkorgen."
+      : "Körningen analyserar kandidatstrategier och lyfter bara setups som klarar samtliga valda symboler.";
 }
 
 // ---- tabs --------------------------------------------------------------
@@ -76,6 +165,7 @@ function applyConfigToUI() {
   $("#sl").value = joinList(CONFIG.exits.stop_loss_pct);
   $("#tp").value = joinList(CONFIG.exits.take_profit_pct);
   $("#ts").value = joinList(CONFIG.exits.trailing_stop_pct);
+  $("#dts").value = joinDynamicTrailingList(CONFIG.exits.dynamic_trailing_stop);
 
   $("#ml_enabled").checked = !!(CONFIG.ml && CONFIG.ml.enabled);
   const mlModels = (CONFIG.ml && CONFIG.ml.models) || [];
@@ -91,6 +181,9 @@ function applyConfigToUI() {
   $("#w_sharpe").value = CONFIG.ranking_weights.sharpe;
 
   $("#max_combos").value = CONFIG.max_combinations;
+  $("#strategy_mode").value = CONFIG.strategy_combo_mode || "single";
+  $("#min_mix_size").value = CONFIG.min_mix_size ?? 2;
+  $("#max_mix_size").value = CONFIG.max_mix_size ?? 2;
   $("#top_n").value = CONFIG.top_n_results;
   $("#rl_rpm").value = CONFIG.rate_limit.requests_per_minute;
   $("#rl_init").value = CONFIG.rate_limit.initial_backoff_seconds;
@@ -99,6 +192,7 @@ function applyConfigToUI() {
 
   renderIndicators();
   updateProviderWarning();
+  toggleMixFields();
 }
 
 function renderChips() {
@@ -135,8 +229,16 @@ $("#provider").onchange = () => {
   toggleAlpacaFields();
   updateProviderWarning();
 };
+$("#strategy_mode").onchange = () => {
+  toggleMixFields();
+};
 function toggleAlpacaFields() {
   $("#alpaca-secrets").hidden = $("#provider").value !== "alpaca";
+}
+function toggleMixFields() {
+  const mixed = $("#strategy_mode").value === "mixed";
+  $("#min_mix_size").closest("label").hidden = !mixed;
+  $("#max_mix_size").closest("label").hidden = !mixed;
 }
 $("#save-alpaca").onclick = async () => {
   const body = {
@@ -228,7 +330,9 @@ function collectConfig() {
     stop_loss_pct: parseList($("#sl").value),
     take_profit_pct: parseList($("#tp").value),
     trailing_stop_pct: parseList($("#ts").value),
+    dynamic_trailing_stop: parseDynamicTrailingList($("#dts").value),
   };
+  if (!cfg.exits.dynamic_trailing_stop.length) cfg.exits.dynamic_trailing_stop = [null];
 
   cfg.ml = cfg.ml || {};
   cfg.ml.enabled = $("#ml_enabled").checked;
@@ -246,6 +350,9 @@ function collectConfig() {
   };
 
   cfg.max_combinations = Number($("#max_combos").value);
+  cfg.strategy_combo_mode = $("#strategy_mode").value;
+  cfg.min_mix_size = Number($("#min_mix_size").value);
+  cfg.max_mix_size = Number($("#max_mix_size").value);
   cfg.top_n_results = Number($("#top_n").value);
   cfg.rate_limit = {
     requests_per_minute: Number($("#rl_rpm").value),
@@ -325,11 +432,20 @@ function openRunPanel(runId) {
   $("#run-empty").hidden = true;
   $("#run-active").hidden = false;
   $("#run-id").textContent = runId;
-  $("#run-status").textContent = "running";
+  setRunStatus("running");
   $("#progress-bar").style.width = "0%";
-  $("#live-top tbody").innerHTML = "";
+  $("#p-qualified").textContent = "0";
+  $("#top-score tbody").innerHTML = "";
+  $("#top-winrate tbody").innerHTML = "";
+  $("#top-return tbody").innerHTML = "";
+  $("#result-detail").hidden = true;
   $("#event-log").textContent = "";
+  RUN_DETAILS = null;
+  $("#p-phase").textContent = "—";
+  $("#top-drawdown tbody").innerHTML = "";
+  refreshHero([], [], [], "running");
   subscribe(runId);
+  loadRunDetails(runId);
 }
 
 function subscribe(runId) {
@@ -361,39 +477,119 @@ function handleEvent(ev) {
     $("#p-eta").textContent = fmtEta(ev.eta_s);
     $("#p-rate").textContent = fmtNum(ev.rate_per_s, 1) + "/s";
   } else if (ev.type === "top") {
-    renderLiveTop(ev.top);
+    $("#p-qualified").textContent = ev.qualified_count ?? "0";
+    renderTopTables(
+      ev.top_by_score || [],
+      ev.top_by_win_rate || [],
+      ev.top_by_return || [],
+      ev.top_by_drawdown || [],
+    );
+    refreshHero(ev.top_by_win_rate || [], ev.top_by_return || [], ev.top_by_drawdown || []);
   } else if (ev.type === "status") {
-    $("#run-status").textContent = ev.status;
+    setRunStatus(ev.status);
+    refreshHero([], [], [], ev.status);
     if (TERMINAL_STATUSES.has(ev.status)) {
+      loadRunDetails(CURRENT_RUN);
       closeSse();
     }
   } else if (ev.type === "phase") {
-    $("#p-phase").textContent = ev.phase;
+    $("#p-phase").textContent = humanizePhase(ev.phase);
+    refreshHero([], [], [], $("#run-status").textContent);
   } else if (ev.type === "_terminal") {
     closeSse();
   }
 }
 
-function renderLiveTop(rows) {
-  const tbody = $("#live-top tbody");
+function renderTopTables(scoreRows, winRows, returnRows, drawdownRows) {
+  renderRankTable("#top-score tbody", scoreRows);
+  renderRankTable("#top-winrate tbody", winRows);
+  renderRankTable("#top-return tbody", returnRows);
+  renderRankTable("#top-drawdown tbody", drawdownRows, { showDrawdown: true });
+}
+
+function renderRankTable(sel, rows, opts = {}) {
+  const tbody = $(sel);
+  if (!tbody) return;
   tbody.innerHTML = "";
   rows.forEach((r) => {
-    const m = r.metrics;
+    const m = r.aggregate_metrics;
+    const floorClass = m.min_symbol_return >= 0 ? "good-chip" : "bad-chip";
+    const trailingCol = opts.showDrawdown
+      ? `<td><span class="metric-chip">${fmtPct(m.max_drawdown)}</span></td>`
+      : `<td><span class="metric-chip ${floorClass}">${fmtPct(m.min_symbol_return)}</span></td>`;
+    const tr = document.createElement("tr");
+    tr.className = "clickable-row";
+    tr.innerHTML = `
+      <td><span class="rank-badge">${r.rank}</span></td>
+      <td>
+        <div class="strategy-cell">
+          <div class="strategy-main">${r.strategy}</div>
+          <div class="strategy-sub">${r.symbol_count} symboler • ${r.combo_key}</div>
+        </div>
+      </td>
+      <td class="${m.total_return >= 0 ? "good" : "bad"}">${fmtPct(m.total_return)}</td>
+      <td class="${m.average_return >= 0 ? "good" : "bad"}">${fmtPct(m.average_return)}</td>
+      <td>${fmtPct(m.win_rate)}</td>
+      ${trailingCol}
+      <td>${m.trade_count}</td>
+      <td><strong>${fmtNum(r.score, 3)}</strong></td>
+    `;
+    tr.onclick = () => showResultDetail(r);
+    tbody.appendChild(tr);
+  });
+}
+
+function showResultDetail(result) {
+  RUN_DETAILS = result;
+  $("#result-detail").hidden = false;
+  $("#detail-title").textContent = `${result.strategy} (${result.combo_key})`;
+  $("#detail-subtitle").textContent =
+    `Kvalificerad på ${result.symbol_count} symboler. Total return ${fmtPct(result.aggregate_metrics.total_return)}, snitt return ${fmtPct(result.aggregate_metrics.average_return)}, snitt winrate ${fmtPct(result.aggregate_metrics.win_rate)}.`;
+  $("#detail-badge-symbols").textContent = `${result.symbol_count} symboler`;
+  $("#detail-setup").textContent = JSON.stringify(result.setup, null, 2);
+
+  const tbody = $("#detail-symbols tbody");
+  tbody.innerHTML = "";
+  (result.per_symbol || []).forEach((row) => {
+    const m = row.metrics || {};
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td>${r.rank}</td>
-      <td>${r.symbol}</td>
-      <td>${r.strategy}<br><small class="muted">${JSON.stringify(r.params)}</small></td>
+      <td>${row.symbol}</td>
       <td class="${m.total_return >= 0 ? "good" : "bad"}">${fmtPct(m.total_return)}</td>
       <td>${fmtPct(m.win_rate)}</td>
       <td>${fmtNum(m.profit_factor)}</td>
       <td class="bad">${fmtPct(m.max_drawdown)}</td>
       <td>${fmtNum(m.sharpe)}</td>
-      <td>${m.trade_count}</td>
-      <td><strong>${fmtNum(r.score, 3)}</strong></td>
+      <td>${m.trade_count ?? 0}</td>
     `;
     tbody.appendChild(tr);
   });
+}
+
+async function loadRunDetails(runId) {
+  if (!runId) return;
+  try {
+    const res = await fetch(`/api/runs/${runId}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    setRunStatus(data.status || $("#run-status").textContent);
+    $("#p-qualified").textContent = data.qualified_strategies_count ?? "0";
+    renderTopTables(
+      data.top_by_score || [],
+      data.top_by_win_rate || [],
+      data.top_by_return || [],
+      data.top_by_drawdown || [],
+    );
+    refreshHero(data.top_by_win_rate || [], data.top_by_return || [], data.top_by_drawdown || [], data.status);
+    const preferred =
+      (data.top_by_score || [])[0]
+      || (data.top_by_return || [])[0]
+      || (data.top_by_win_rate || [])[0]
+      || (data.top_by_drawdown || [])[0];
+    if (preferred) showResultDetail(preferred);
+  } catch {
+    // Ignore best-effort refresh failures for runs that are still starting up.
+  }
 }
 
 // ---- history ----------------------------------------------------------
@@ -405,7 +601,10 @@ async function loadHistory() {
   tbody.innerHTML = "";
   runs.forEach((r) => {
     const tr = document.createElement("tr");
-    const topText = (r.top_by_score || []).map((t) => `${t.symbol}/${t.strategy}`).join(", ") || "—";
+    const topScoreText = (r.top_by_score || []).map((t) => `${t.strategy} ${fmtNum(t.score, 3)}`).join(", ") || "—";
+    const topReturnText = (r.top_by_return || []).map((t) => `${t.strategy} ${fmtPct(t.aggregate_metrics?.total_return)}`).join(", ") || "—";
+    const topWinText = (r.top_by_win_rate || []).map((t) => `${t.strategy} ${fmtPct(t.aggregate_metrics?.win_rate)}`).join(", ") || "—";
+    const topDdText = (r.top_by_drawdown || []).map((t) => `${t.strategy} ${fmtPct(t.aggregate_metrics?.max_drawdown)}`).join(", ") || "—";
     tr.innerHTML = `
       <td><code>${r.run_id}</code></td>
       <td>${r.status || "—"}</td>
@@ -413,7 +612,8 @@ async function loadHistory() {
       <td>${r.interval || "—"}</td>
       <td>${r.period ? `${r.period.start} → ${r.period.end}` : "—"}</td>
       <td>${r.total_combinations_tested || 0} / ${r.total_combinations_planned || 0}</td>
-      <td><small>${topText}</small></td>
+      <td>${r.qualified_strategies_count || 0}</td>
+      <td><small>Score: ${topScoreText}<br>Return: ${topReturnText}<br>Winrate: ${topWinText}<br>Drawdown: ${topDdText}</small></td>
       <td>
         <button data-watch="${r.run_id}">Visa</button>
         <a href="/api/runs/${r.run_id}/download" download>Ladda ner JSON</a>

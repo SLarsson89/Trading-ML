@@ -12,6 +12,9 @@
   "slippage_pct": 0.0002,
   "top_n_results": 10,
   "max_combinations": 20000,
+  "strategy_combo_mode": "single",
+  "min_mix_size": 2,
+  "max_mix_size": 2,
   "ranking_weights": {
     "total_return": 0.30,
     "win_rate": 0.25,
@@ -22,7 +25,16 @@
   "exits": {
     "stop_loss_pct": [null, 0.02, 0.05],
     "take_profit_pct": [null, 0.04, 0.10],
-    "trailing_stop_pct": [null, 0.03]
+    "trailing_stop_pct": [null, 0.03],
+    "dynamic_trailing_stop": [
+      null,
+      {
+        "base_trail_pct": 0.2,
+        "rules": [
+          {"profit_pct": 0.1, "trail_pct": 0.05}
+        ]
+      }
+    ]
   },
   "indicator_param_grid": {
     "sma_cross": {"fast": [10, 20, 50], "slow": [30, 50, 200]},

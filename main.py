@@ -54,14 +54,33 @@ def interactive(config: dict) -> dict:
 
 
 def print_top(summary: dict) -> None:
-    print("\n=== Top 10 by composite score ===")
+    print("\n=== Top 10 by score (qualified across all symbols) ===")
     for row in summary.get("top_by_score", []):
-        m = row["metrics"]
+        m = row["aggregate_metrics"]
         print(
-            f"#{row['rank']:>2}  {row['symbol']:<8} {row['strategy']:<20}  "
+            f"#{row['rank']:>2}  {row['strategy']:<30}  "
+            f"score={row['score']:.3f}  total_ret={m['total_return']:+.2%}  "
+            f"avg_ret={m['average_return']:+.2%}  wr={m['win_rate']:.1%}"
+        )
+    print("\n=== Top 10 by win rate (qualified across all symbols) ===")
+    for row in summary.get("top_by_win_rate", []):
+        m = row["aggregate_metrics"]
+        print(
+            f"#{row['rank']:>2}  {row['strategy']:<20}  "
             f"ret={m['total_return']:+.2%}  wr={m['win_rate']:.1%}  "
             f"pf={m['profit_factor']:.2f}  dd={m['max_drawdown']:.1%}  "
-            f"sh={m['sharpe']:.2f}  trades={m['trade_count']}"
+            f"sh={m['sharpe']:.2f}  trades={m['trade_count']}  "
+            f"symbols={row['symbol_count']}"
+        )
+    print("\n=== Top 10 by return (qualified across all symbols) ===")
+    for row in summary.get("top_by_return", []):
+        m = row["aggregate_metrics"]
+        print(
+            f"#{row['rank']:>2}  {row['strategy']:<20}  "
+            f"ret={m['total_return']:+.2%}  wr={m['win_rate']:.1%}  "
+            f"pf={m['profit_factor']:.2f}  dd={m['max_drawdown']:.1%}  "
+            f"sh={m['sharpe']:.2f}  trades={m['trade_count']}  "
+            f"symbols={row['symbol_count']}"
         )
 
 

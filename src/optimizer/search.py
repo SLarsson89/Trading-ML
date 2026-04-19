@@ -21,6 +21,7 @@ import pandas as pd
 from ..backtest import BacktestEngine, ExitConfig
 from ..data import DataCache, DataFetcher
 from ..data.symbol_map import normalize_list
+from ..ml.features import _DEFAULT_FEATURES
 from ..ml.strategy import MLStrategy, build_ml_combinations
 from ..strategies.combinator import build_combinations
 from ..strategies.rule_based import build_strategy
@@ -85,6 +86,7 @@ def _build_exits(exits_cfg: dict) -> dict:
         "stop_loss_pct": exits_cfg.get("stop_loss_pct", [None]),
         "take_profit_pct": exits_cfg.get("take_profit_pct", [None]),
         "trailing_stop_pct": exits_cfg.get("trailing_stop_pct", [None]),
+        "dynamic_trailing_stop": exits_cfg.get("dynamic_trailing_stop", [None]),
     }
 
 
@@ -117,6 +119,38 @@ def _summarize_data(data: dict[str, pd.DataFrame]) -> dict:
     return out
 
 
+def _build_setup(combo: dict) -> dict:
+    if combo["strategy"].startswith("ml_"):
+        return {
+            "strategy": combo["strategy"],
+            "params": combo["params"],
+            "exits": combo["exits"],
+            "indicators_used": {
+                "mode": "ml",
+                "feature_indicators": list(_DEFAULT_FEATURES),
+                "feature_transforms": ["ret_1", "ret_5", "vol_ratio"],
+                "model": combo["params"].get("model"),
+                "training_params": {
+                    "train_fraction": combo["params"].get("train_fraction"),
+                    "label_horizon_bars": combo["params"].get("label_horizon_bars"),
+                    "label_threshold_pct": combo["params"].get("label_threshold_pct"),
+                    "proba_threshold": combo["params"].get("proba_threshold", 0.5),
+                },
+            },
+        }
+    return {
+        "strategy": combo["strategy"],
+        "params": combo["params"],
+        "exits": combo["exits"],
+        "indicators_used": combo.get("components") or [
+            {
+                "name": combo["strategy"],
+                "params": combo["params"],
+            }
+        ],
+    }
+
+
 def _run_single(
     sym: str,
     combo: dict,
@@ -131,6 +165,7 @@ def _run_single(
             stop_loss_pct=combo["exits"].get("stop_loss_pct"),
             take_profit_pct=combo["exits"].get("take_profit_pct"),
             trailing_stop_pct=combo["exits"].get("trailing_stop_pct"),
+            dynamic_trailing_stop=combo["exits"].get("dynamic_trailing_stop"),
         )
         bt = engine.run(df, signals, exits)
         return {
@@ -139,6 +174,7 @@ def _run_single(
             "params": combo["params"],
             "exits": combo["exits"],
             "combo_key": combo["key"],
+            "setup": _build_setup(combo),
             "metrics": bt["metrics"],
         }
     except Exception as err:  # noqa: BLE001
@@ -149,6 +185,7 @@ def _run_single(
             "params": combo["params"],
             "exits": combo["exits"],
             "combo_key": combo["key"],
+            "setup": _build_setup(combo),
             "metrics": _empty_metrics(initial_capital),
             "error": str(err),
         }
@@ -203,6 +240,9 @@ def run_optimization(
         config.get("indicator_param_grid", {}),
         exits_grid,
         max_combinations=config.get("max_combinations"),
+        strategy_combo_mode=config.get("strategy_combo_mode", "single"),
+        min_mix_size=int(config.get("min_mix_size", 2) or 2),
+        max_mix_size=int(config.get("max_mix_size", 2) or 2),
     )
     ml_combos = build_ml_combinations(config.get("ml", {}), exits_grid)
     combos = rule_combos + ml_combos
@@ -259,8 +299,18 @@ def run_optimization(
                 "rate_per_s": rate,
                 "eta_s": eta,
             })
-            tops = rank_results(results, weights=weights, top_n=top_n)
-            publish(run_id, {"type": "top", "top": tops["top_by_score"]})
+            tops = rank_results(results, symbols=symbols, weights=weights, top_n=top_n)
+            publish(
+                run_id,
+                {
+                    "type": "top",
+                    "qualified_count": tops["qualified_count"],
+                    "top_by_score": tops["top_by_score"],
+                    "top_by_win_rate": tops["top_by_win_rate"],
+                    "top_by_return": tops["top_by_return"],
+                    "top_by_drawdown": tops["top_by_drawdown"],
+                },
+            )
             last_top_emit = now
 
     stopped_early = False
@@ -310,7 +360,7 @@ def run_optimization(
             )
             _emit_progress(row)
 
-    final_rank = rank_results(results, weights=weights, top_n=top_n)
+    final_rank = rank_results(results, symbols=symbols, weights=weights, top_n=top_n)
     status = "stopped" if (stopped_early or state.stop_requested()) else "completed"
     finished_at = datetime.now(timezone.utc).isoformat()
 
@@ -326,8 +376,14 @@ def run_optimization(
         "data_summary": data_summary,
         "total_combinations_tested": done,
         "total_combinations_planned": total,
+        "qualified_strategies_count": final_rank["qualified_count"],
+        "qualification_rules": {
+            "must_have_all_symbols": True,
+            "must_have_positive_return_per_symbol": True,
+            "must_have_at_least_one_trade_per_symbol": True,
+            "errors_disqualify": True,
+        },
         **final_rank,
-        "all_results": results,
     }
 
     results_dir_p = Path(results_dir)
@@ -341,6 +397,10 @@ def run_optimization(
         finished_at=finished_at,
         results_path=str(out_path),
         top_by_score=final_rank["top_by_score"],
+        top_by_win_rate=final_rank["top_by_win_rate"],
+        top_by_return=final_rank["top_by_return"],
+        top_by_drawdown=final_rank["top_by_drawdown"],
+        qualified_strategies_count=final_rank["qualified_count"],
         total_combinations_tested=done,
         total_combinations_planned=total,
     )

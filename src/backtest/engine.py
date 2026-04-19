@@ -2,10 +2,11 @@
 
 Entry: signal goes 0→1 at bar close, entered at next bar open (no look-ahead).
 Exits, priority order within a bar:
-  1. Stop loss (pct below entry)   — triggered if bar low <= stop
-  2. Take profit (pct above entry) — triggered if bar high >= target
-  3. Trailing stop                 — updated each bar on high, exit if low hits
-  4. Signal→0                       — close at next bar open
+  1. Stop loss (pct below entry)    — triggered if bar low <= stop
+  2. Take profit (pct above entry)  — triggered if bar high >= target
+  3. Trailing stop                  — updated each bar on high, exit if low hits
+  4. Dynamic trailing stop          — tightens the trail after profit milestones
+  5. Signal→0                       — close at next bar open
 
 Commission and slippage applied on entry and exit.
 """
@@ -25,6 +26,7 @@ class ExitConfig:
     stop_loss_pct: Optional[float] = None
     take_profit_pct: Optional[float] = None
     trailing_stop_pct: Optional[float] = None
+    dynamic_trailing_stop: Optional[dict] = None
 
 
 @dataclass
@@ -32,6 +34,24 @@ class BacktestEngine:
     initial_capital: float = 10000.0
     commission_pct: float = 0.0005
     slippage_pct: float = 0.0002
+
+    @staticmethod
+    def _dynamic_trail_pct(dynamic_cfg: dict | None, entry_price: float, highest_since_entry: float) -> float | None:
+        if not dynamic_cfg or not entry_price or highest_since_entry <= 0:
+            return None
+        base = dynamic_cfg.get("base_trail_pct")
+        if base is None:
+            return None
+        active = float(base)
+        profit_pct = (highest_since_entry / entry_price) - 1
+        for rule in sorted(dynamic_cfg.get("rules") or [], key=lambda r: r.get("profit_pct", 0)):
+            trigger = rule.get("profit_pct")
+            trail_pct = rule.get("trail_pct")
+            if trigger is None or trail_pct is None:
+                continue
+            if profit_pct >= float(trigger):
+                active = min(active, float(trail_pct))
+        return active
 
     def run(
         self,
@@ -61,6 +81,7 @@ class BacktestEngine:
         sl = exits.stop_loss_pct
         tp = exits.take_profit_pct
         ts = exits.trailing_stop_pct
+        dts = exits.dynamic_trailing_stop
 
         for i in range(n):
             # mark-to-market equity at bar close
@@ -89,6 +110,14 @@ class BacktestEngine:
                     if lows[i] <= trail_px:
                         exit_price = trail_px
                         exit_reason = "trailing_stop"
+
+                if exit_price is None and dts is not None:
+                    dynamic_ts = self._dynamic_trail_pct(dts, entry_price, highest_since_entry)
+                    if dynamic_ts is not None:
+                        trail_px = highest_since_entry * (1 - dynamic_ts)
+                        if lows[i] <= trail_px:
+                            exit_price = trail_px
+                            exit_reason = "dynamic_trailing_stop"
 
                 if exit_price is None and i + 1 < n and sigs[i] == 0:
                     exit_price = opens[i + 1] * (1 - self.slippage_pct)

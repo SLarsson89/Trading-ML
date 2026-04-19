@@ -169,7 +169,11 @@ def save_default_config(cfg: dict) -> None:
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse("index.html", {"request": request})
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={"request": request},
+    )
 
 
 @app.get("/api/config")
@@ -234,6 +238,9 @@ async def api_list_runs() -> dict:
     runs = RunState.list_all(state_dir=STATE_DIR)
     out = []
     for r in runs:
+        top_by_return = (r.get("top_by_return") or [])[:3]
+        top_by_win_rate = (r.get("top_by_win_rate") or [])[:3]
+        top_by_drawdown = (r.get("top_by_drawdown") or [])[:3]
         out.append({
             "run_id": r.get("run_id"),
             "status": r.get("status"),
@@ -244,7 +251,11 @@ async def api_list_runs() -> dict:
             "period": r.get("period"),
             "total_combinations_tested": r.get("total_combinations_tested", 0),
             "total_combinations_planned": r.get("total_combinations_planned", 0),
+            "qualified_strategies_count": r.get("qualified_strategies_count", 0),
             "top_by_score": (r.get("top_by_score") or [])[:3],
+            "top_by_return": top_by_return,
+            "top_by_win_rate": top_by_win_rate,
+            "top_by_drawdown": top_by_drawdown,
             "results_path": r.get("results_path"),
         })
     return {"runs": out}
