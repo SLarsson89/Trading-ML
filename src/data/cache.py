@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -65,7 +65,7 @@ class DataCache:
     def has_range(
         self, symbol: str, interval: str, provider: str, start: str, end: str
     ) -> bool:
-        meta = self._index.get(self._key(symbol, interval, provider))
+        meta = self.get_metadata(symbol, interval, provider)
         if not meta:
             return False
         cached_start = _to_naive_utc(meta["start"])
@@ -73,6 +73,56 @@ class DataCache:
         req_start = _to_naive_utc(start)
         req_end = _to_naive_utc(end)
         return cached_start <= req_start and cached_end >= req_end
+
+    def get_metadata(self, symbol: str, interval: str, provider: str) -> Optional[dict]:
+        return self._index.get(self._key(symbol, interval, provider))
+
+    def is_fresh(
+        self,
+        symbol: str,
+        interval: str,
+        provider: str,
+        ttl_days: int = 90,
+    ) -> bool:
+        meta = self.get_metadata(symbol, interval, provider)
+        if not meta:
+            return False
+        updated_at = meta.get("updated_at")
+        if not updated_at:
+            return False
+        try:
+            updated = datetime.fromisoformat(str(updated_at).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        return updated >= datetime.now(timezone.utc) - timedelta(days=max(int(ttl_days), 0))
+
+    def touch(self, symbol: str, interval: str, provider: str) -> None:
+        meta = self.get_metadata(symbol, interval, provider)
+        if not meta:
+            return
+        meta["updated_at"] = datetime.now(timezone.utc).isoformat()
+        self._index[self._key(symbol, interval, provider)] = meta
+        self._save_index()
+
+    def prune_expired(self, ttl_days: int = 90) -> int:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=max(int(ttl_days), 0))
+        removed = 0
+        for key, meta in list(self._index.items()):
+            updated_at = meta.get("updated_at")
+            try:
+                updated = datetime.fromisoformat(str(updated_at).replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                updated = None
+            if updated is not None and updated >= cutoff:
+                continue
+            path = self.cache_dir / f"{key}.parquet"
+            if path.exists():
+                path.unlink(missing_ok=True)
+            self._index.pop(key, None)
+            removed += 1
+        if removed:
+            self._save_index()
+        return removed
 
     def load(
         self,

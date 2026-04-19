@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -38,7 +39,8 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.indicators import list_indicators
-from src.optimizer.search import run_optimization
+from src.optimizer.ranking import rank_results
+from src.optimizer.search import estimate_workload, run_optimization
 from src.utils.events import BUS
 from src.utils.logger import setup as setup_logging
 from src.utils.state import RunState, make_run_id
@@ -109,6 +111,80 @@ _workers: dict[str, threading.Thread] = {}
 _workers_lock = threading.Lock()
 
 
+def _summarize_candidate(candidate: dict) -> dict:
+    return {
+        "rank": candidate.get("rank"),
+        "combo_key": candidate.get("combo_key"),
+        "strategy": candidate.get("strategy"),
+        "strategy_label": candidate.get("strategy_label"),
+        "symbol_count": candidate.get("symbol_count"),
+        "symbols_tested": candidate.get("symbols_tested"),
+        "aggregate_metrics": candidate.get("aggregate_metrics", {}),
+        "score": candidate.get("score"),
+    }
+
+
+def _summarize_top_list(items: list[dict] | None, limit: int | None = None) -> list[dict]:
+    rows = items or []
+    if limit is not None:
+        rows = rows[:limit]
+    return [_summarize_candidate(item) for item in rows]
+
+
+def _load_run_payload(run_id: str) -> dict:
+    state = RunState(run_id, state_dir=STATE_DIR)
+    data = state.data
+    if data.get("results_path") and Path(data["results_path"]).exists():
+        return json.loads(Path(data["results_path"]).read_text())
+    return data
+
+
+def _summarize_run_payload(data: dict) -> dict:
+    return {
+        "run_id": data.get("run_id"),
+        "status": data.get("status"),
+        "started_at": data.get("started_at"),
+        "finished_at": data.get("finished_at"),
+        "symbols": data.get("symbols"),
+        "interval": data.get("interval"),
+        "period": data.get("period"),
+        "total_combinations_tested": data.get("total_combinations_tested", 0),
+        "total_combinations_planned": data.get("total_combinations_planned", 0),
+        "qualified_strategies_count": data.get("qualified_strategies_count", 0),
+        "data_summary": data.get("data_summary", {}),
+        "data_integrity": data.get("data_integrity", {}),
+        "top_by_score": _summarize_top_list(data.get("top_by_score")),
+        "top_by_return": _summarize_top_list(data.get("top_by_return")),
+        "top_by_win_rate": _summarize_top_list(data.get("top_by_win_rate")),
+        "top_by_drawdown": _summarize_top_list(data.get("top_by_drawdown")),
+        "results_path": data.get("results_path"),
+    }
+
+
+def _find_candidate_detail(run_id: str, combo_key: str) -> dict | None:
+    data = _load_run_payload(run_id)
+    for list_name in ("top_by_score", "top_by_return", "top_by_win_rate", "top_by_drawdown"):
+        for candidate in data.get(list_name) or []:
+            if candidate.get("combo_key") == combo_key:
+                return candidate
+
+    partial_results = data.get("partial_results") or []
+    symbols = data.get("symbols") or []
+    config = data.get("config") or data.get("config_used") or {}
+    if partial_results and symbols:
+        ranked = rank_results(
+            partial_results,
+            symbols=symbols,
+            weights=config.get("ranking_weights", {}),
+            top_n=int(config.get("top_n_results", 10) or 10),
+        )
+        for list_name in ("top_by_score", "top_by_return", "top_by_win_rate", "top_by_drawdown"):
+            for candidate in ranked.get(list_name) or []:
+                if candidate.get("combo_key") == combo_key:
+                    return candidate
+    return None
+
+
 class Period(BaseModel):
     start: str = Field(..., min_length=8, max_length=32)
     end: str = Field(..., min_length=8, max_length=32)
@@ -159,6 +235,84 @@ class AlpacaSecrets(BaseModel):
     api_secret: str = Field(..., min_length=1, max_length=400)
 
 
+def _strategy_complexity_factor(config: dict, workload: dict) -> float:
+    mode = config.get("strategy_combo_mode", "single")
+    min_mix = max(2, int(config.get("min_mix_size", 2) or 2))
+    max_mix = max(min_mix, int(config.get("max_mix_size", min_mix) or min_mix))
+    avg_mix = (min_mix + max_mix) / 2
+
+    rule_factor = 1.0 if mode != "mixed" else 1.0 + 0.6 * max(avg_mix - 1, 0)
+    ml_cfg = config.get("ml", {}) or {}
+    retrain_every = max(1, int(ml_cfg.get("walk_forward_retrain_every_bars", ml_cfg.get("label_horizon_bars", 5)) or 1))
+    min_train_bars = max(20, int(ml_cfg.get("walk_forward_min_train_bars", 60) or 20))
+    walk_forward_factor = 1.0 + (6.0 / retrain_every) + (60.0 / min_train_bars)
+    ml_factor = walk_forward_factor if workload.get("ml_combos", 0) else 0.0
+    weighted_combos = (
+        workload.get("rule_combos", 0) * rule_factor
+        + workload.get("ml_combos", 0) * ml_factor
+    )
+    raw_combos = max(workload.get("combos", 0), 1)
+    return max(weighted_combos / raw_combos, 1.0)
+
+
+def _estimate_rate_from_history(config: dict, workload: dict) -> dict:
+    runs = RunState.list_all(state_dir=STATE_DIR)
+
+    buckets = {
+        "exact": [],
+        "mode": [],
+        "ml": [],
+        "all": [],
+    }
+
+    current_mode = config.get("strategy_combo_mode", "single")
+    current_ml = bool(config.get("ml", {}).get("enabled"))
+
+    for run in runs:
+        started = run.get("started_at")
+        finished = run.get("finished_at")
+        tested = run.get("total_combinations_tested", 0)
+        if not (started and finished and tested):
+            continue
+        try:
+            start_ts = datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp()
+            finish_ts = datetime.fromisoformat(finished.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        elapsed = finish_ts - start_ts
+        if elapsed <= 0:
+            continue
+
+        hist_config = run.get("config") or {}
+        hist_workload = estimate_workload(hist_config) if hist_config else {
+            "rule_combos": tested,
+            "ml_combos": 0,
+            "combos": tested,
+        }
+        hist_complexity = _strategy_complexity_factor(hist_config or {}, hist_workload)
+        hist_units = max(tested * hist_complexity, 1.0)
+        rate = hist_units / elapsed
+
+        hist_mode = hist_config.get("strategy_combo_mode", "single")
+        hist_ml = bool(hist_config.get("ml", {}).get("enabled"))
+        buckets["all"].append(rate)
+        if hist_mode == current_mode:
+            buckets["mode"].append(rate)
+        if hist_ml == current_ml:
+            buckets["ml"].append(rate)
+        if hist_mode == current_mode and hist_ml == current_ml:
+            buckets["exact"].append(rate)
+
+    for label in ("exact", "mode", "ml", "all"):
+        rates = buckets[label]
+        if rates:
+            rates.sort()
+            median = rates[len(rates) // 2]
+            return {"unit_rate_per_s": float(median), "source": label}
+
+    return {"unit_rate_per_s": 6.0, "source": "fallback"}
+
+
 def load_default_config() -> dict:
     return json.loads(CONFIG_PATH.read_text())
 
@@ -169,7 +323,11 @@ def save_default_config(cfg: dict) -> None:
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse("index.html", {"request": request})
+    return templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={"request": request},
+    )
 
 
 @app.get("/api/config")
@@ -229,6 +387,26 @@ async def api_start_run(payload: RunRequest) -> dict:
     return {"run_id": run_id, "status": "started"}
 
 
+@app.post("/api/estimate")
+async def api_estimate_run(payload: RunRequest) -> dict:
+    config = payload.model_dump()
+    workload = estimate_workload(config)
+    rate_info = _estimate_rate_from_history(config, workload)
+    complexity_factor = _strategy_complexity_factor(config, workload)
+    weighted_tasks = workload["tasks"] * complexity_factor
+    unit_rate_per_s = rate_info["unit_rate_per_s"]
+    estimated_seconds = (weighted_tasks / unit_rate_per_s) if unit_rate_per_s > 0 else None
+    estimated_rate_per_s = (workload["tasks"] / estimated_seconds) if estimated_seconds else None
+    return {
+        **workload,
+        "estimated_rate_per_s": estimated_rate_per_s,
+        "estimated_duration_s": estimated_seconds,
+        "estimated_weighted_tasks": weighted_tasks,
+        "complexity_factor": complexity_factor,
+        "estimate_source": rate_info["source"],
+    }
+
+
 @app.get("/api/runs")
 async def api_list_runs() -> dict:
     runs = RunState.list_all(state_dir=STATE_DIR)
@@ -244,7 +422,11 @@ async def api_list_runs() -> dict:
             "period": r.get("period"),
             "total_combinations_tested": r.get("total_combinations_tested", 0),
             "total_combinations_planned": r.get("total_combinations_planned", 0),
-            "top_by_score": (r.get("top_by_score") or [])[:3],
+            "qualified_strategies_count": r.get("qualified_strategies_count", 0),
+            "top_by_score": _summarize_top_list(r.get("top_by_score"), limit=3),
+            "top_by_return": _summarize_top_list(r.get("top_by_return"), limit=3),
+            "top_by_win_rate": _summarize_top_list(r.get("top_by_win_rate"), limit=3),
+            "top_by_drawdown": _summarize_top_list(r.get("top_by_drawdown"), limit=3),
             "results_path": r.get("results_path"),
         })
     return {"runs": out}
@@ -255,11 +437,18 @@ async def api_get_run(run_id: str) -> dict:
     state_path = STATE_DIR / f"{run_id}.json"
     if not state_path.exists():
         raise HTTPException(404, "run not found")
-    state = RunState(run_id, state_dir=STATE_DIR)
-    data = state.data
-    if data.get("results_path") and Path(data["results_path"]).exists():
-        return json.loads(Path(data["results_path"]).read_text())
-    return data
+    return _summarize_run_payload(_load_run_payload(run_id))
+
+
+@app.get("/api/runs/{run_id}/candidates/{combo_key}")
+async def api_get_run_candidate(run_id: str, combo_key: str) -> dict:
+    state_path = STATE_DIR / f"{run_id}.json"
+    if not state_path.exists():
+        raise HTTPException(404, "run not found")
+    candidate = _find_candidate_detail(run_id, combo_key)
+    if not candidate:
+        raise HTTPException(404, "candidate not found")
+    return candidate
 
 
 @app.get("/api/runs/{run_id}/download")

@@ -62,5 +62,7 @@ def compute_metrics(
         "sharpe": sharpe,
         "sortino": sortino,
         "trade_count": len(trades),
+        "tested_days": 0,
+        "tested_bars": 0,
         "avg_hold_bars": avg_hold,
     }

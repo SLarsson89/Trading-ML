@@ -10,8 +10,12 @@
   "initial_capital": 10000,
   "commission_pct": 0.0005,
   "slippage_pct": 0.0002,
+  "cache_ttl_days": 90,
   "top_n_results": 10,
   "max_combinations": 20000,
+  "strategy_combo_mode": "single",
+  "min_mix_size": 2,
+  "max_mix_size": 2,
   "ranking_weights": {
     "total_return": 0.30,
     "win_rate": 0.25,
@@ -22,7 +26,16 @@
   "exits": {
     "stop_loss_pct": [null, 0.02, 0.05],
     "take_profit_pct": [null, 0.04, 0.10],
-    "trailing_stop_pct": [null, 0.03]
+    "trailing_stop_pct": [null, 0.03],
+    "dynamic_trailing_stop": [
+      null,
+      {
+        "base_trail_pct": 0.2,
+        "rules": [
+          {"profit_pct": 0.1, "trail_pct": 0.05}
+        ]
+      }
+    ]
   },
   "indicator_param_grid": {
     "sma_cross": {"fast": [10, 20, 50], "slow": [30, 50, 200]},
@@ -41,7 +54,9 @@
     "models": ["random_forest", "gradient_boosting", "logistic_regression"],
     "train_fraction": 0.7,
     "label_horizon_bars": 5,
-    "label_threshold_pct": 0.01
+    "label_threshold_pct": 0.01,
+    "walk_forward_retrain_every_bars": 5,
+    "walk_forward_min_train_bars": 60
   },
   "rate_limit": {
     "requests_per_minute": 30,

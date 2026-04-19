@@ -17,6 +17,8 @@ drawdown och kombinerad score.
 - **Resume** — avbrott (Ctrl+C, container-restart, rate-limit-timeout) återupptas från state-filen.
 - **Web-UI** på http://localhost:8765 med live progress, ETA, live topp-10, Stop-knapp och JSON-nedladdning.
 - CLI som alternativ.
+- **Test-dagar** i toplistorna så du ser hur många dagar strategin faktiskt utvärderades på.
+- Tydliga ML-etiketter i UI:t, t.ex. **ML-WF Random Forest** för walk-forward-ML.
 
 ## Snabbstart
 
@@ -169,12 +171,196 @@ dynamiskt.
   volymkvoter) på daglig basis.
 - **Label:** `1` om framtida `N`-bars return överstiger tröskel, annars `0`.
   N och tröskel är konfigurerbara (`label_horizon_bars`, `label_threshold_pct`).
-- **Split:** 70/30 **tidsordnad** (inget shuffle) — ingen look-ahead.
-- **Backtest:** endast på test-setet (sista 30 %). Train-setet är osynligt
-  för engine:n.
+- **Walk-forward:** modellen tränas bara på historik som redan fanns vid varje
+  punkt och retränas rullande framåt. Ingen look-ahead.
+- **Backtest:** signaler genereras löpande genom perioden efter att minsta
+  träningsfönster uppnåtts.
 - **Modeller:** `RandomForestClassifier`, `GradientBoostingClassifier`,
   `LogisticRegression` från scikit-learn (lätt att byta ut i
   `src/ml/models.py`).
+
+### ML-fälten i UI:t — exakt vad de gör
+
+ML-rutan i UI:t styr hur `src/ml/strategy.py` bygger labels, delar upp datan
+och tränar modellen. Fälten påverkar alltså **själva ML-strategin**, inte de
+regelbaserade strategierna.
+
+#### Aktivera ML-sökning
+
+- Om detta är **av** skapas **inga** ML-kombinationer alls.
+- Om detta är **på** läggs ML-strategier till i sökningen utöver de vanliga
+  indikatorstrategierna.
+- I praktiken betyder det att optimeraren bygger en separat strategi per vald
+  modell × train fraction × horizon × threshold × walk-forward-inställningar ×
+  exit-kombination.
+
+#### Modeller
+
+Detta fält bestämmer **vilka sklearn-modeller** som ska testas.
+
+- **Random Forest**
+  - Tränar många beslutsträd och röstar mellan dem.
+  - Brukar fånga icke-linjära mönster bättre än logistic regression.
+  - Är ofta tyngre än logistic regression men brukar vara robust.
+- **Gradient Boosting**
+  - Bygger träd sekventiellt där varje nytt träd försöker rätta tidigare fel.
+  - Kan bli stark på små/medelstora dataset men är ofta känsligare för brus.
+- **Logistic Regression**
+  - En enklare linjär klassificerare.
+  - Brukar vara snabbast och lättast att tolka.
+  - Fångar normalt inte lika komplexa samband som trädmodellerna.
+
+Om du markerar flera modeller testas alla valda modeller som egna ML-strategier.
+
+#### Train fraction
+
+I walk-forward-läget styr detta hur stor del av den **tillgängliga historiken
+bakåt** som används när modellen retränas.
+
+Exempel:
+
+- `0.7` betyder:
+  - när modellen retränas används ungefär de senaste 70 % av den historik som
+    finns tillgänglig just då
+  - äldre data kan lämnas utanför den specifika träningsomgången
+
+Viktigt:
+
+- Högre värde:
+  - längre historiskt minne
+  - modellen blir mindre känslig för senaste marknadsskiftet
+- Lägre värde:
+  - kortare historiskt minne
+  - modellen reagerar snabbare på nyare prisbeteende
+
+Om train fraction blir för låg i förhållande till tillgänglig historik kan
+modellen bli mer instabil eftersom varje reträning bygger på färre exempel.
+
+#### Label horizon (bars)
+
+Detta styr **hur långt fram i tiden labeln tittar**.
+
+Systemet bygger labeln:
+
+- `1` om framtida avkastning över `N` bars är större än threshold
+- annars `0`
+
+Exempel:
+
+- `5` på daily-data betyder:
+  - modellen försöker lära sig om priset kommer vara tillräckligt mycket högre
+    om 5 dagar
+- `5` på 1h-data betyder:
+  - modellen försöker lära sig om priset kommer vara högre om 5 timmar
+
+Högre horizon:
+
+- mer “swing”-likt beteende
+- färre, långsammare signaler
+
+Lägre horizon:
+
+- mer kortsiktigt beteende
+- snabbare och ofta mer brusiga signaler
+
+#### Label threshold %
+
+Detta är **minsta framtida avkastning** som krävs för att labeln ska bli `1`.
+
+Exempel:
+
+- `0.01` betyder:
+  - label = `1` bara om framtida return över horizon är större än **+1 %**
+
+Det påverkar alltså inte exits direkt, utan **hur modellen definierar ett
+"bra framtida utfall"**.
+
+Högre threshold:
+
+- modellen blir mer selektiv
+- färre positiva labels
+- ofta färre men “hårdare” signaler
+
+Lägre threshold:
+
+- fler positiva labels
+- lättare för modellen att ge `1`
+- ofta fler signaler, men ibland sämre kvalitet
+
+#### Walk-forward retrain varje N bars
+
+Detta styr hur ofta modellen tränas om under perioden.
+
+Exempel:
+
+- `5` betyder:
+  - modellen tränas om var 5:e bar
+  - mellan reträningarna används samma senast tränade modell
+
+Lägre värde:
+
+- modellen uppdateras oftare
+- bättre anpassning till nya regimer
+- betydligt långsammare körningar
+
+Högre värde:
+
+- modellen uppdateras mer sällan
+- snabbare körningar
+- större risk att modellen hinner bli "gammal" mellan reträningarna
+
+#### Min train bars före första signal
+
+Detta är minsta mängd historiska bars som måste finnas innan modellen får
+träna första gången och börja ge signaler.
+
+Exempel:
+
+- `60` betyder:
+  - inga ML-signaler genereras förrän minst 60 träningsbara bars finns
+
+Högre värde:
+
+- stabilare första modell
+- färre tidiga signaler i perioden
+
+Lägre värde:
+
+- modellen kommer igång tidigare
+- men första modellerna blir ofta mer brusiga och mindre pålitliga
+
+### Hur fälten samverkar i praktiken
+
+Om du till exempel sätter:
+
+- Modell = `Random Forest`
+- Train fraction = `0.7`
+- Label horizon = `5`
+- Label threshold % = `0.01`
+- Walk-forward retrain = `5`
+- Min train bars = `60`
+
+så betyder det:
+
+1. Features byggs från indikatorerna i `src/ml/features.py`.
+2. För varje rad skapas en label som säger:
+   "kommer priset vara mer än 1 % högre om 5 bars?"
+3. När minst 60 träningsbara bars finns tränas modellen på tillgänglig historik
+   bakåt.
+4. Modellen predicerar nästa bars utan att ha sett framtiden.
+5. Var 5:e bar tränas modellen om igen med nyare data.
+6. Prediction omvandlas till 0/1-signaler.
+7. De signalerna backtestas sedan med samma exit-logik som andra strategier.
+
+### Viktiga bieffekter
+
+- ML blir mycket långsammare än regelbaserade strategier eftersom modellen
+  tränas om många gånger under samma körning.
+- Om du väljer flera modeller ökar körtiden nästan linjärt.
+- Om horizon/threshold ger väldigt få positiva labels kan modellen i praktiken
+  bli passiv eller ge dåliga signaler.
+- Features byggs från standardlistan i `src/ml/features.py`, inte från exakt
+  samma parameterglid som du matar in i indikator-griden för regelstrategierna.
 
 ## Portar och volymer i Docker
 
