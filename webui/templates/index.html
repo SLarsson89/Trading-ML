@@ -7,19 +7,69 @@
   <link rel="stylesheet" href="/static/app.css" />
 </head>
 <body>
-  <header>
-    <h1>Trading-ML</h1>
-    <nav>
+  <div class="page-shell">
+    <header class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">Strategy Intelligence Console</p>
+        <h1>Trading-ML</h1>
+        <p class="hero-text">
+          Kör breda strategisökningar, filtrera fram kandidater som fungerar på alla symboler
+          och öppna exakt setup bakom varje toppresultat.
+        </p>
+      </div>
+      <div class="hero-meta">
+        <div class="meta-card">
+          <span class="meta-label">Fokus</span>
+          <strong>Robusta strategier</strong>
+          <small>Topplistorna kvalificerar bara setups som levererar på samtliga symboler.</small>
+        </div>
+        <div class="meta-card accent-card">
+          <span class="meta-label">Utdata</span>
+          <strong>Ren JSON</strong>
+          <small>Resultatfilen innehåller bara vinnarna och exakt vilka indikatorer som användes.</small>
+        </div>
+      </div>
+    </header>
+
+    <nav class="top-nav">
       <button class="tab active" data-tab="config">Konfiguration</button>
       <button class="tab" data-tab="run">Live-körning</button>
       <button class="tab" data-tab="history">Historik</button>
     </nav>
-  </header>
 
-  <main>
+    <main>
     <section id="tab-config" class="panel active">
+      <div class="section-heading">
+        <div>
+          <p class="section-kicker">Setup</p>
+          <h2>Bygg sökytan</h2>
+        </div>
+        <p class="section-text">Välj symboler, datakälla, indikatorgrid och hur resultaten ska rankas.</p>
+      </div>
+      <section class="estimate-strip">
+        <div class="estimate-card">
+          <span>Strategier att testa</span>
+          <strong id="estimate-combos">—</strong>
+          <small id="estimate-combos-meta">Väntar på estimering</small>
+        </div>
+        <div class="estimate-card">
+          <span>Progress-steg</span>
+          <strong id="estimate-tasks">—</strong>
+          <small id="estimate-tasks-meta">Symboler × strategikombinationer</small>
+        </div>
+        <div class="estimate-card">
+          <span>Uppskattad tid</span>
+          <strong id="estimate-duration">—</strong>
+          <small id="estimate-duration-meta">Bygger på tidigare körhastighet</small>
+        </div>
+        <div class="estimate-card">
+          <span>Uppskattad hastighet</span>
+          <strong id="estimate-rate">—</strong>
+          <small id="estimate-rate-meta">Tasks per sekund</small>
+        </div>
+      </section>
       <div class="grid">
-        <fieldset>
+        <fieldset class="card">
           <legend>Symboler</legend>
           <div id="symbol-chips" class="chips"></div>
           <div class="row">
@@ -28,7 +78,7 @@
           </div>
         </fieldset>
 
-        <fieldset>
+        <fieldset class="card">
           <legend>Datakälla</legend>
           <label>Provider
             <select id="provider">
@@ -44,7 +94,7 @@
           <p id="provider-warning" class="warn" hidden></p>
         </fieldset>
 
-        <fieldset>
+        <fieldset class="card">
           <legend>Period &amp; intervall</legend>
           <label>Start <input id="start" type="date" /></label>
           <label>End   <input id="end"   type="date" /></label>
@@ -65,21 +115,25 @@
           </label>
         </fieldset>
 
-        <fieldset>
+        <fieldset class="card">
           <legend>Kapital &amp; kostnader</legend>
           <label>Initialt kapital <input id="initial_capital" type="number" step="100" /></label>
           <label>Commission % <input id="commission_pct" type="number" step="0.0001" /></label>
           <label>Slippage % <input id="slippage_pct" type="number" step="0.0001" /></label>
         </fieldset>
 
-        <fieldset>
+        <fieldset class="card">
           <legend>Exits-grid (kommaseparerat, "null" = ingen)</legend>
           <label>Stop loss <input id="sl" type="text" /></label>
           <label>Take profit <input id="tp" type="text" /></label>
           <label>Trailing stop <input id="ts" type="text" /></label>
+          <label>Avancerad trailing stop
+            <textarea id="dts" rows="4" placeholder='En rad per setup, t.ex. 0.20|0.10->0.05'></textarea>
+          </label>
+          <p class="hint">Format: `bastrail|vinst->trail, vinst->trail`. Exempel `0.20|0.10->0.05` betyder start 20%, dra åt till 5% efter +10% vinst.</p>
         </fieldset>
 
-        <fieldset>
+        <fieldset class="card">
           <legend>ML-strategier</legend>
           <label><input id="ml_enabled" type="checkbox" /> Aktivera ML-sökning</label>
           <div id="ml-options">
@@ -93,16 +147,18 @@
             <label>Train fraction <input id="ml_train" type="number" step="0.05" min="0.3" max="0.95" /></label>
             <label>Label horizon (bars) <input id="ml_horizon" type="number" step="1" /></label>
             <label>Label threshold % <input id="ml_threshold" type="number" step="0.005" /></label>
+            <label>Walk-forward retrain varje N bars <input id="ml_retrain_every" type="number" step="1" min="1" /></label>
+            <label>Min train bars före första signal <input id="ml_min_train" type="number" step="1" min="20" /></label>
           </div>
         </fieldset>
 
-        <fieldset>
+        <fieldset class="card card-wide">
           <legend>Indikator-grid</legend>
           <p class="hint">Värden kommaseparerade. Lägg till eller ta bort fritt — ändringar tillämpas vid Start.</p>
           <div id="indicator-grid"></div>
         </fieldset>
 
-        <fieldset>
+        <fieldset class="card">
           <legend>Ranking-vikter (0–1, summa 1)</legend>
           <label>Total return <input id="w_return" type="number" step="0.05" min="0" max="1" /></label>
           <label>Win rate <input id="w_winrate" type="number" step="0.05" min="0" max="1" /></label>
@@ -111,8 +167,16 @@
           <label>Sharpe <input id="w_sharpe" type="number" step="0.05" min="0" max="1" /></label>
         </fieldset>
 
-        <fieldset>
+        <fieldset class="card">
           <legend>Sökgränser &amp; Rate limit</legend>
+          <label>Strategiläge
+            <select id="strategy_mode">
+              <option value="single">En indikator i taget</option>
+              <option value="mixed">Mixa indikatorer</option>
+            </select>
+          </label>
+          <label>Min indikatorer i mix <input id="min_mix_size" type="number" min="2" step="1" /></label>
+          <label>Max indikatorer i mix <input id="max_mix_size" type="number" min="2" step="1" /></label>
           <label>Max kombinationer <input id="max_combos" type="number" /></label>
           <label>Topp N <input id="top_n" type="number" /></label>
           <label>Requests/min <input id="rl_rpm" type="number" /></label>
@@ -135,32 +199,182 @@
     </section>
 
     <section id="tab-run" class="panel">
-      <div id="run-empty" class="muted">Ingen aktiv körning. Starta en från Konfiguration-fliken.</div>
+      <div class="section-heading">
+        <div>
+          <p class="section-kicker">Run Monitor</p>
+          <h2>Live-resultat</h2>
+        </div>
+        <p class="section-text">Följ körningen, öppna toppstrategier och inspektera detaljer per symbol.</p>
+      </div>
+      <div id="run-empty" class="empty-state">
+        <strong>Ingen aktiv körning</strong>
+        <span>Starta en körning från Konfiguration för att få live-topplistor och detaljpanel.</span>
+      </div>
       <div id="run-active" hidden>
+        <section class="terminal-hero">
+          <div class="terminal-copy">
+            <p class="section-kicker">Execution Desk</p>
+            <h3>Strategi-radar</h3>
+            <p id="terminal-summary" class="terminal-text">
+              Körningen analyserar kandidatstrategier och lyfter bara setups som klarar samtliga valda symboler.
+            </p>
+          </div>
+          <div class="terminal-board">
+            <div class="board-card">
+              <span>Ledande return</span>
+              <strong id="hero-best-return">—</strong>
+              <small id="hero-best-return-meta">Ingen kvalificerad strategi ännu</small>
+            </div>
+            <div class="board-card">
+              <span>Ledande winrate</span>
+              <strong id="hero-best-winrate">—</strong>
+              <small id="hero-best-winrate-meta">Ingen kvalificerad strategi ännu</small>
+            </div>
+            <div class="board-card signal-card">
+              <span>Statussignal</span>
+              <strong id="hero-status-label">Standby</strong>
+              <small id="hero-status-meta">Väntar på live-data</small>
+            </div>
+          </div>
+        </section>
         <div class="run-header">
-          <div><strong>Run ID:</strong> <span id="run-id">—</span></div>
-          <div><strong>Status:</strong> <span id="run-status">—</span></div>
+          <div class="run-title">
+            <span class="meta-label">Run ID</span>
+            <strong id="run-id">—</strong>
+          </div>
+          <div class="run-title">
+            <span class="meta-label">Status</span>
+            <strong id="run-status" class="status-pill">—</strong>
+          </div>
           <button id="btn-stop" class="danger">Stoppa</button>
         </div>
         <div class="progress">
           <div id="progress-bar"></div>
         </div>
+        <div id="data-warning-banner" class="warn" hidden></div>
         <div class="run-stats">
-          <div><small>Progress</small><span id="p-progress">0 / 0</span></div>
-          <div><small>ETA</small><span id="p-eta">—</span></div>
-          <div><small>Hastighet</small><span id="p-rate">0/s</span></div>
-          <div><small>Fas</small><span id="p-phase">—</span></div>
+          <div class="stat-card"><small>Progress</small><span id="p-progress">0 / 0</span></div>
+          <div class="stat-card"><small>ETA</small><span id="p-eta">—</span></div>
+          <div class="stat-card"><small>Hastighet</small><span id="p-rate">0/s</span></div>
+          <div class="stat-card"><small>Fas</small><span id="p-phase">—</span></div>
+          <div class="stat-card highlight"><small>Kvalificerade strategier</small><span id="p-qualified">0</span></div>
         </div>
-        <h3>Live topp-10 (kombinerad score)</h3>
-        <table id="live-top">
-          <thead>
-            <tr>
-              <th>#</th><th>Symbol</th><th>Strategi</th><th>Return</th><th>Winrate</th>
-              <th>PF</th><th>Max DD</th><th>Sharpe</th><th>Trades</th><th>Score</th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
+        <div class="results-grid">
+          <section class="results-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Topp-10 bäst score</h3>
+                <p>Väger ihop return, winrate, profit factor, drawdown och sharpe enligt era rankingvikter.</p>
+              </div>
+            </div>
+            <table id="top-score">
+              <thead>
+                <tr>
+                  <th>#</th><th>Strategi</th><th>Total return</th><th>Snitt return</th><th>Snitt winrate</th>
+                  <th>Golvsymbol</th><th>Trades</th><th>Test-dagar</th><th>Score</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </section>
+          <section class="results-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Topp-10 högst winrate</h3>
+                <p>Sorterad på genomsnittlig winrate bland strategier som klarar alla symboler.</p>
+              </div>
+            </div>
+            <table id="top-winrate">
+              <thead>
+                <tr>
+                  <th>#</th><th>Strategi</th><th>Total return</th><th>Snitt return</th><th>Snitt winrate</th>
+                  <th>Golvsymbol</th><th>Trades</th><th>Test-dagar</th><th>Score</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </section>
+          <section class="results-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Topp-10 mest return</h3>
+                <p>Sorterad på genomsnittlig avkastning med samma kvalificeringskrav.</p>
+              </div>
+            </div>
+            <table id="top-return">
+              <thead>
+                <tr>
+                  <th>#</th><th>Strategi</th><th>Total return</th><th>Snitt return</th><th>Snitt winrate</th>
+                  <th>Golvsymbol</th><th>Trades</th><th>Test-dagar</th><th>Score</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </section>
+          <section class="results-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Topp-10 lägst drawdown</h3>
+                <p>Kräver minst 5 trades och positiv total return, sorterad på lägst drawdown.</p>
+              </div>
+            </div>
+            <table id="top-drawdown">
+              <thead>
+                <tr>
+                  <th>#</th><th>Strategi</th><th>Total return</th><th>Snitt return</th><th>Snitt winrate</th>
+                  <th>Drawdown</th><th>Trades</th><th>Test-dagar</th><th>Score</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </section>
+        </div>
+        <section id="result-detail" class="detail-panel" hidden>
+          <div class="detail-header">
+            <div>
+              <h3 id="detail-title">Strategidetaljer</h3>
+              <p id="detail-subtitle" class="muted"></p>
+            </div>
+            <div class="detail-badges">
+              <span class="detail-badge">Kvalificerad</span>
+              <span class="detail-badge subtle" id="detail-badge-symbols">0 symboler</span>
+            </div>
+          </div>
+          <div class="detail-grid">
+            <div>
+              <h4>Exakt setup</h4>
+              <pre id="detail-setup"></pre>
+            </div>
+            <div>
+              <h4>Resultat per symbol</h4>
+              <table id="detail-symbols">
+                <thead>
+                  <tr>
+                    <th>Symbol</th><th>Return</th><th>Winrate</th><th>PF</th><th>Max DD</th><th>Sharpe</th><th>Trades</th><th>Test-dagar</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="detail-trades" hidden id="detail-trades-panel">
+            <div class="panel-head">
+              <div>
+                <h4 id="detail-trades-title">Trades</h4>
+                <p id="detail-trades-subtitle">Klicka på en symbolrad för att se alla trades.</p>
+              </div>
+            </div>
+            <table id="detail-trades-table">
+              <thead>
+                <tr>
+                  <th>Entry datum</th><th>Entry tid</th><th>Exit datum</th><th>Exit tid</th>
+                  <th>Entry anledning</th><th>Exit anledning</th><th>Entry pris</th><th>Exit pris</th><th>Vinst/Förlust</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </section>
         <details>
           <summary>Event-logg</summary>
           <pre id="event-log"></pre>
@@ -169,18 +383,27 @@
     </section>
 
     <section id="tab-history" class="panel">
-      <button id="btn-refresh-history">Uppdatera</button>
-      <table id="history-table">
-        <thead>
-          <tr>
-            <th>Run ID</th><th>Status</th><th>Symboler</th><th>Intervall</th>
-            <th>Period</th><th>Tested</th><th>Topp</th><th></th>
-          </tr>
-        </thead>
-        <tbody></tbody>
-      </table>
+      <div class="section-heading">
+        <div>
+          <p class="section-kicker">Archive</p>
+          <h2>Tidigare körningar</h2>
+        </div>
+        <button id="btn-refresh-history">Uppdatera</button>
+      </div>
+      <div class="results-panel history-panel">
+        <table id="history-table">
+          <thead>
+            <tr>
+              <th>Run ID</th><th>Status</th><th>Symboler</th><th>Intervall</th>
+              <th>Period</th><th>Tested</th><th>Kvalificerade</th><th>Topp</th><th></th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
     </section>
-  </main>
+    </main>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>
