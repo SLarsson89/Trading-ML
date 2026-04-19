@@ -28,6 +28,9 @@ def make_run_id(
         "period": period,
         "provider": config.get("provider"),
         "indicator_param_grid": config.get("indicator_param_grid"),
+        "strategy_combo_mode": config.get("strategy_combo_mode"),
+        "min_mix_size": config.get("min_mix_size"),
+        "max_mix_size": config.get("max_mix_size"),
         "exits": config.get("exits"),
         "ml": config.get("ml"),
         "max_combinations": config.get("max_combinations"),
@@ -107,12 +110,18 @@ class RunState:
             self._write_to_disk()
 
     def add_result(self, combo_key: str, result: dict) -> None:
+        self.add_results([(combo_key, result)])
+
+    def add_results(self, items: list[tuple[str, dict]]) -> None:
+        if not items:
+            return
         with self._locked():
             latest = self._read_from_disk()
             keys = latest.get("completed_keys", [])
-            keys.append(combo_key)
             results = latest.get("partial_results", [])
-            results.append(result)
+            for combo_key, result in items:
+                keys.append(combo_key)
+                results.append(result)
             latest["completed_keys"] = keys
             latest["partial_results"] = results
             # Preserve stop_requested / status written by other processes.

@@ -93,6 +93,19 @@ def _cci_signals(df: pd.DataFrame, p: dict) -> pd.Series:
     return _hysteresis(c < p["low"], c > p["high"], df.index)
 
 
+def _mixed_confluence_signals(df: pd.DataFrame, p: dict) -> pd.Series:
+    components = p.get("components") or []
+    if not components:
+        return pd.Series(0, index=df.index, dtype=int)
+    signals = []
+    for component in components:
+        comp_name = component["name"]
+        comp_params = component["params"]
+        signals.append(build_strategy(comp_name, comp_params).generate_signals(df))
+    merged = pd.concat(signals, axis=1).fillna(0).astype(int)
+    return (merged.min(axis=1) > 0).astype(int)
+
+
 STRATEGY_FACTORIES: Dict[str, Callable] = {
     "sma_cross": _sma_cross_signals,
     "ema_cross": _ema_cross_signals,
@@ -108,5 +121,7 @@ STRATEGY_FACTORIES: Dict[str, Callable] = {
 
 
 def build_strategy(name: str, params: dict) -> RuleStrategy:
+    if name.startswith("mix:"):
+        return RuleStrategy(name=name, params=params, signal_fn=_mixed_confluence_signals)
     fn = STRATEGY_FACTORIES[name]
     return RuleStrategy(name=name, params=params, signal_fn=fn)
